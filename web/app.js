@@ -1,0 +1,891 @@
+"use strict";
+
+const IS_CLOUD_MODE = window.APP_MODE === "cloud";
+const CLOUD_PASSCODE_KEY = "shahin_pph_uni_passcode";
+
+const state = {
+  dashboard: null,
+  encryptedBlob: null,
+  activeTab: "briefing",
+  taskStatusFilter: "open",
+  expandedTasks: new Set(),
+  loadingSummaries: new Set(),
+  pollTimer: null,
+  lastJobStatus: "idle",
+};
+
+const FILTER_LABELS = {
+  inprogress: "Filter: Laufende Kurse",
+  favourites: "Filter: Favoriten",
+  all: "Filter: Alle Kurse",
+};
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function formatDateTime(iso) {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("de-AT", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+async function apiFetch(url, options = {}) {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.detail || data.message || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+function switchTab(tabName) {
+  if (IS_CLOUD_MODE && (tabName === "settings" || tabName === "logs")) {
+    tabName = "briefing";
+  }
+  state.activeTab = tabName;
+  document.querySelectorAll(".tab").forEach((btn) => {
+    const active = btn.dataset.tab === tabName;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll(".mobile-nav-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabName);
+  });
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.id === `tab-${tabName}`);
+  });
+  if (!IS_CLOUD_MODE) {
+    if (tabName === "settings") loadSettingsForm();
+    if (tabName === "logs") loadLogs();
+  }
+}
+
+function initTheme() {
+  const saved = localStorage.getItem("moodle_briefing_theme");
+  if (saved === "dark") {
+    document.body.classList.add("dark");
+    $("btnTheme").textContent = "☀️";
+  }
+  $("btnTheme").addEventListener("click", () => {
+    const isDark = document.body.classList.toggle("dark");
+    localStorage.setItem("moodle_briefing_theme", isDark ? "dark" : "light");
+    $("btnTheme").textContent = isDark ? "☀️" : "🌙";
+  });
+}
+
+function renderStatusAndSetup(data) {
+  const st = data.status;
+  const pill = $("sessionPill");
+
+  if (IS_CLOUD_MODE) {
+    pill.className = "status-pill pill-ok";
+    pill.textContent = data.last_successful_run
+      ? `☁️ Stand: ${formatDateTime(data.last_successful_run)}`
+      : "☁️ Cloud-Modus aktiv";
+    $("setupCard").classList.add("hidden");
+  } else if (data.job && data.job.status === "running") {
+    pill.className = "status-pill pill-warn";
+    pill.textContent = "⏳ Vorgang läuft…";
+  } else if (st.session_expired) {
+    pill.className = "status-pill pill-danger";
+    pill.textContent = "⚠️ Session abgelaufen";
+  } else if (st.has_saved_profile) {
+    pill.className = "status-pill pill-ok";
+    pill.textContent = "● Moodle-Session aktiv";
+  } else {
+    pill.className = "status-pill pill-warn";
+    pill.textContent = "🔑 Moodle-Login offen";
+  }
+
+  // Setup checklist (only in local mode)
+  if (!IS_CLOUD_MODE) {
+    const allReady = st.ai_configured && st.has_saved_profile && st.email_configured;
+    $("setupCard").classList.toggle("hidden", allReady);
+
+    const toggleStep = (elId, done) => {
+      const el = $(elId);
+      el.classList.toggle("done", done);
+      const badge = el.querySelector(".step-badge");
+      if (done) badge.textContent = "✓";
+    };
+    toggleStep("stepAi", st.ai_configured);
+    toggleStep("stepMoodle", st.has_saved_profile && !st.session_expired);
+    toggleStep("stepEmail", st.email_configured);
+  }
+
+  // KPIs
+  $("kpiCritical").textContent = data.kpis.critical_tasks;
+  $("kpiOpenTasks").textContent = data.kpis.open_tasks;
+  $("kpiTotalTasks").textContent = `Gesamt erfasst: ${data.kpis.tasks}`;
+  $("kpiCourses").textContent = data.kpis.courses;
+  $("kpiFilterLabel").textContent = FILTER_LABELS[st.course_filter] || "Filter: Laufend";
+  $("kpiNews").textContent = data.kpis.announcements + data.kpis.materials;
+  $("kpiLastRun").textContent = data.last_successful_run
+    ? `Stand: ${formatDateTime(data.last_successful_run)}`
+    : "Noch kein Scan";
+
+  $("moodleDirectLink").href = `${data.moodle_base_url}/my/`;
+}
+
+function renderBriefing(briefing) {
+  const container = $("briefingContainer");
+  const meta = $("briefingMeta");
+
+  if (!briefing) {
+    meta.textContent = "";
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">☀️</div>
+        <h3>Noch kein Tages-Briefing erstellt</h3>
+        <p>Logge dich einmalig über <strong>„🔑 Moodle Login“</strong> ein, hinterlege deinen Gemini API-Key in den Einstellungen und klicke auf <strong>„🔄 Jetzt aktualisieren“</strong>.</p>
+      </div>`;
+    return;
+  }
+
+  const mailBadge = briefing.email_sent ? "✉️ E-Mail gesendet" : "🖥️ Nur im Dashboard";
+  meta.textContent = `${formatDateTime(briefing.created_at)} · ${mailBadge}`;
+
+  const sections = briefing.sections || [];
+  if (!sections.length) {
+    container.innerHTML = `<div class="briefing-card"><pre>${escapeHtml(briefing.markdown_body)}</pre></div>`;
+    return;
+  }
+
+  container.innerHTML = sections
+    .map(
+      (sec) => `
+      <article class="briefing-card kind-${escapeHtml(sec.kind)}">
+        <h3>${escapeHtml(sec.title)}</h3>
+        <div class="briefing-body">${sec.html}</div>
+      </article>`
+    )
+    .join("");
+}
+
+function renderBriefingHistory(history, activeId) {
+  const sel = $("briefingHistorySelect");
+  if (!history || !history.length) {
+    sel.innerHTML = `<option value="">Noch kein Briefing vorhanden</option>`;
+    return;
+  }
+  sel.innerHTML = history
+    .map(
+      (b) =>
+        `<option value="${b.id}" ${b.id === activeId ? "selected" : ""}>${escapeHtml(
+          b.subject
+        )} (${formatDateTime(b.created_at)})</option>`
+    )
+    .join("");
+}
+
+function renderTasks(tasks, courses) {
+  // Populate course dropdown preserving selection
+  const courseSel = $("taskCourseFilter");
+  const prevCourse = courseSel.value;
+  courseSel.innerHTML =
+    `<option value="">Alle Kurse</option>` +
+    (courses || [])
+      .map((c) => `<option value="${escapeHtml(c.course_id)}">${escapeHtml(c.name)}</option>`)
+      .join("");
+  courseSel.value = prevCourse;
+
+  applyTaskFilters();
+}
+
+function applyTaskFilters() {
+  const container = $("tasksContainer");
+  if (!state.dashboard) return;
+
+  const query = $("taskSearch").value.trim().toLowerCase();
+  const courseId = $("taskCourseFilter").value;
+  const statusMode = state.taskStatusFilter;
+
+  const filtered = (state.dashboard.tasks || []).filter((t) => {
+    if (courseId && t.course_id !== courseId) return false;
+    if (query) {
+      const hay = `${t.title} ${t.course_name} ${t.activity_type}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    const st = (t.status || "").toLowerCase();
+    if (statusMode === "open" && st === "abgegeben") return false;
+    if (statusMode === "overdue" && st !== "überfällig") return false;
+    if (statusMode === "done" && st !== "abgegeben") return false;
+    return true;
+  });
+
+  if (!filtered.length) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">✅</div>
+        <h3>Keine passenden Aufgaben gefunden</h3>
+        <p>Passe die Filter an oder starte oben einen neuen Moodle-Scan.</p>
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = filtered
+    .map((t) => {
+      const stLower = (t.status || "").toLowerCase();
+      let statusClass = "tag-open";
+      if (stLower === "abgegeben") statusClass = "tag-done";
+      else if (stLower === "überfällig") statusClass = "tag-overdue";
+
+      const isExpanded = state.expandedTasks.has(t.task_key);
+      const isLoading = state.loadingSummaries.has(t.task_key);
+      const keyAttr = escapeHtml(t.task_key);
+
+      const titleHtml = t.url
+        ? `<a href="${escapeHtml(t.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${escapeHtml(t.title)} ↗</a>`
+        : escapeHtml(t.title);
+
+      let detailsInner = "";
+      if (isLoading) {
+        detailsInner = `
+          <div class="task-summary-loading">
+            <span class="spinner"></span>
+            <span>Lade Aufgabenstellung aus Moodle &amp; erstelle kurze KI-Zusammenfassung…</span>
+          </div>`;
+      } else if (t.summary_error) {
+        detailsInner = `<div class="feedback-msg err">❌ ${escapeHtml(t.summary_error)}</div>`;
+      } else if (t.ai_summary_html) {
+        detailsInner = `<div class="task-summary-body">${t.ai_summary_html}</div>`;
+      } else {
+        detailsInner = `<div class="meta-text">Klicke auf „Neu erstellen“, um eine KI-Zusammenfassung zu laden.</div>`;
+      }
+
+      const rawBlock = t.description
+        ? `
+          <details class="task-raw-details">
+            <summary>Originaltext aus Moodle anzeigen</summary>
+            <div class="task-raw-text">${escapeHtml(t.description)}</div>
+          </details>`
+        : "";
+
+      return `
+        <div class="task-row ${isExpanded ? "expanded" : ""}" data-task-key="${keyAttr}">
+          <div class="task-header">
+            <button
+              type="button"
+              class="task-toggle-btn"
+              title="Zusammenfassung auf-/zuklappen"
+              aria-expanded="${isExpanded}"
+              onclick="toggleTaskDetails('${keyAttr}')"
+            >▸</button>
+            <div class="task-main" onclick="toggleTaskDetails('${keyAttr}')">
+              <div class="task-title">${titleHtml}</div>
+              <div class="task-meta">
+                <span>📚 ${escapeHtml(t.course_name)}</span>
+                <span class="tag">${escapeHtml(t.activity_type)}</span>
+                ${t.is_new ? '<span class="tag tag-new">NEU</span>' : ""}
+              </div>
+            </div>
+            <div class="task-right">
+              <span class="due-badge">⏰ ${escapeHtml(t.due_label)}</span>
+              <span class="tag ${statusClass}">${escapeHtml(t.status)}</span>
+            </div>
+          </div>
+          ${
+            isExpanded
+              ? `
+            <div class="task-details">
+              <div class="task-summary-box">
+                <div class="task-summary-header">
+                  <span>✨ KI-Zusammenfassung</span>
+                  ${
+                    IS_CLOUD_MODE
+                      ? ""
+                      : `<button
+                          type="button"
+                          class="btn btn-sm btn-secondary"
+                          ${isLoading ? "disabled" : ""}
+                          onclick="loadTaskSummary('${keyAttr}', true)"
+                        >↻ Neu erstellen</button>`
+                  }
+                </div>
+                ${detailsInner}
+              </div>
+              ${rawBlock}
+              <div class="task-details-footer">
+                <span class="meta-text">Fach: ${escapeHtml(t.course_name)}</span>
+                ${
+                  t.url
+                    ? `<a href="${escapeHtml(t.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">In Moodle öffnen ↗</a>`
+                    : ""
+                }
+              </div>
+            </div>`
+              : ""
+          }
+        </div>`;
+    })
+    .join("");
+}
+
+function toggleTaskDetails(taskKey) {
+  if (state.expandedTasks.has(taskKey)) {
+    state.expandedTasks.delete(taskKey);
+    applyTaskFilters();
+    return;
+  }
+  state.expandedTasks.add(taskKey);
+  applyTaskFilters();
+
+  const task = (state.dashboard?.tasks || []).find((t) => t.task_key === taskKey);
+  if (!IS_CLOUD_MODE && task && !task.ai_summary_html && !state.loadingSummaries.has(taskKey)) {
+    loadTaskSummary(taskKey, false);
+  }
+}
+
+async function loadTaskSummary(taskKey, force = false) {
+  if (state.loadingSummaries.has(taskKey)) return;
+  const task = (state.dashboard?.tasks || []).find((t) => t.task_key === taskKey);
+  if (!task) return;
+
+  state.loadingSummaries.add(taskKey);
+  task.summary_error = "";
+  applyTaskFilters();
+
+  try {
+    const res = await apiFetch("/api/tasks/summarize", {
+      method: "POST",
+      body: JSON.stringify({ task_key: taskKey, force }),
+    });
+    task.ai_summary = res.summary || "";
+    task.ai_summary_html = res.summary_html || "";
+    if (res.description) task.description = res.description;
+    if (res.status) task.status = res.status;
+  } catch (err) {
+    task.summary_error = err.message;
+  } finally {
+    state.loadingSummaries.delete(taskKey);
+    applyTaskFilters();
+  }
+}
+
+function renderCoursesAndNews(data) {
+  const courses = data.courses || [];
+  const anns = data.announcements || [];
+  const mats = data.materials || [];
+
+  $("coursesCountBadge").textContent = courses.length;
+  $("annsCountBadge").textContent = anns.length;
+  $("matsCountBadge").textContent = mats.length;
+
+  $("coursesList").innerHTML = courses.length
+    ? courses
+        .map(
+          (c) => `
+          <div class="list-item">
+            <div class="list-item-title">
+              <a href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)} ↗</a>
+            </div>
+            ${c.category ? `<div class="list-item-sub">${escapeHtml(c.category)}</div>` : ""}
+          </div>`
+        )
+        .join("")
+    : `<p class="meta-text">Noch keine Kurse geladen.</p>`;
+
+  $("announcementsList").innerHTML = anns.length
+    ? anns
+        .map(
+          (a) => `
+          <div class="list-item">
+            <div class="list-item-title">
+              <a href="${escapeHtml(a.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.title)} ↗</a>
+              ${a.is_new ? '<span class="tag tag-new">NEU</span>' : ""}
+            </div>
+            <div class="list-item-sub">
+              ${escapeHtml(a.course_name)} · ${escapeHtml(a.forum_name)} · ${escapeHtml(a.published_label)}
+            </div>
+            ${a.snippet ? `<div class="list-item-snippet">${escapeHtml(a.snippet)}</div>` : ""}
+          </div>`
+        )
+        .join("")
+    : `<p class="meta-text">Keine aktuellen Forenbeiträge gefunden.</p>`;
+
+  $("materialsList").innerHTML = mats.length
+    ? mats
+        .map(
+          (m) => `
+          <div class="list-item">
+            <div class="list-item-title">
+              <a href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.title)} ↗</a>
+              ${m.is_new ? '<span class="tag tag-new">NEU</span>' : ""}
+            </div>
+            <div class="list-item-sub">
+              ${escapeHtml(m.course_name)} · ${escapeHtml(m.resource_type)}
+            </div>
+          </div>`
+        )
+        .join("")
+    : `<p class="meta-text">Noch keine Materialien erfasst.</p>`;
+}
+
+function renderRuns(runs) {
+  const wrap = $("runsTableContainer");
+  if (!runs || !runs.length) {
+    wrap.innerHTML = `<p class="meta-text">Noch keine Durchläufe protokolliert.</p>`;
+    return;
+  }
+  wrap.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>Zeitpunkt</th>
+          <th>Status</th>
+          <th>Kurse</th>
+          <th>Aufgaben</th>
+          <th>Foren</th>
+          <th>Materialien</th>
+          <th>Hinweis</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${runs
+          .map((r) => {
+            const cls = r.status === "ok" ? "tag-done" : "tag-overdue";
+            return `
+              <tr>
+                <td>${formatDateTime(r.ran_at)}</td>
+                <td><span class="tag ${cls}">${escapeHtml(r.status)}</span></td>
+                <td>${r.courses_count}</td>
+                <td>${r.tasks_count}</td>
+                <td>${r.announcements_count}</td>
+                <td>${r.materials_count}</td>
+                <td>${escapeHtml(r.notes || "")}</td>
+              </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>`;
+}
+
+function renderJobBanner(job) {
+  const banner = $("jobBanner");
+  const spinner = $("jobSpinner");
+  const icon = $("jobIcon");
+  const title = $("jobTitle");
+  const msg = $("jobMessage");
+  const actions = $("jobActions");
+
+  const running = job && job.status === "running";
+  $("btnLogin").disabled = running;
+  $("btnScan").disabled = running;
+  $("btnScanEmail").disabled = running;
+
+  if (!job || job.status === "idle") {
+    // Also surface session_expired if last scheduled run expired
+    if (state.dashboard && state.dashboard.status.session_expired) {
+      banner.className = "job-banner is-session_expired";
+      spinner.classList.add("hidden");
+      icon.classList.remove("hidden");
+      icon.textContent = "⚠️";
+      title.textContent = "Moodle-Session abgelaufen";
+      msg.textContent = "Bitte melde dich erneut über den Button an, damit der nächste automatische Scan wieder funktioniert.";
+      actions.innerHTML = `<button class="btn btn-sm btn-primary" onclick="triggerLogin()">🔑 Session neu anmelden</button>`;
+      return;
+    }
+    banner.classList.add("hidden");
+    return;
+  }
+
+  banner.className = `job-banner is-${job.status}`;
+  actions.innerHTML = "";
+
+  if (job.status === "running") {
+    spinner.classList.remove("hidden");
+    icon.classList.add("hidden");
+    title.textContent = job.action === "login" ? "Moodle-Login aktiv" : "Moodle-Scan läuft…";
+    msg.textContent = job.message || "Bitte warten…";
+  } else if (job.status === "done") {
+    spinner.classList.add("hidden");
+    icon.classList.remove("hidden");
+    icon.textContent = "✅";
+    title.textContent = "Abgeschlossen";
+    msg.textContent = job.message || "Vorgang erfolgreich beendet.";
+  } else if (job.status === "session_expired") {
+    spinner.classList.add("hidden");
+    icon.classList.remove("hidden");
+    icon.textContent = "⚠️";
+    title.textContent = "Bitte Session neu anmelden";
+    msg.textContent = job.message;
+    actions.innerHTML = `<button class="btn btn-sm btn-primary" onclick="triggerLogin()">🔑 Moodle Login starten</button>`;
+  } else {
+    spinner.classList.add("hidden");
+    icon.classList.remove("hidden");
+    icon.textContent = "❌";
+    title.textContent = "Fehler";
+    msg.textContent = job.message || "Unbekannter Fehler (siehe Protokoll).";
+    actions.innerHTML = `<button class="btn btn-sm btn-secondary" onclick="switchTab('logs')">Protokoll öffnen</button>`;
+  }
+}
+
+function applyDashboardData(data) {
+  state.dashboard = data;
+  renderStatusAndSetup(data);
+  renderBriefing(data.latest_briefing);
+  renderBriefingHistory(
+    data.briefing_history,
+    data.latest_briefing ? data.latest_briefing.id : null
+  );
+  renderTasks(data.tasks, data.courses);
+  renderCoursesAndNews(data);
+  renderRuns(data.runs);
+  renderJobBanner(data.job);
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+async function decryptCloudBlob(blob, passcode) {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(passcode),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  const aesKey = await crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: b64ToBytes(blob.salt),
+      iterations: blob.iter || 200000,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"]
+  );
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: b64ToBytes(blob.iv) },
+    aesKey,
+    b64ToBytes(blob.ct)
+  );
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
+async function loadCloudDashboard() {
+  document.body.classList.add("cloud-mode");
+  $("btnCloudLock").classList.remove("hidden");
+  try {
+    const resp = await fetch(`./data.enc.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    state.encryptedBlob = await resp.json();
+  } catch (err) {
+    renderJobBanner({
+      status: "error",
+      message: "Verschlüsselte Daten konnten nicht geladen werden. Bitte später erneut versuchen.",
+    });
+    return;
+  }
+
+  const savedCode = localStorage.getItem(CLOUD_PASSCODE_KEY);
+  if (savedCode) {
+    try {
+      const data = await decryptCloudBlob(state.encryptedBlob, savedCode);
+      $("cloudLockOverlay").classList.add("hidden");
+      applyDashboardData(data);
+      return;
+    } catch (_) {
+      localStorage.removeItem(CLOUD_PASSCODE_KEY);
+    }
+  }
+  $("cloudLockOverlay").classList.remove("hidden");
+  setTimeout(() => $("inputCloudPasscode").focus(), 50);
+}
+
+async function handleCloudUnlock(event) {
+  event.preventDefault();
+  const passcode = $("inputCloudPasscode").value;
+  const remember = $("inputCloudRemember").checked;
+  const errEl = $("cloudLockError");
+  errEl.classList.add("hidden");
+
+  try {
+    const data = await decryptCloudBlob(state.encryptedBlob, passcode);
+    if (remember) {
+      localStorage.setItem(CLOUD_PASSCODE_KEY, passcode);
+    } else {
+      localStorage.removeItem(CLOUD_PASSCODE_KEY);
+    }
+    $("inputCloudPasscode").value = "";
+    $("cloudLockOverlay").classList.add("hidden");
+    applyDashboardData(data);
+  } catch (_) {
+    errEl.textContent = "❌ Falsches App-Passwort. Bitte erneut versuchen.";
+    errEl.classList.remove("hidden");
+  }
+}
+
+function lockCloudApp() {
+  localStorage.removeItem(CLOUD_PASSCODE_KEY);
+  state.dashboard = null;
+  $("cloudLockOverlay").classList.remove("hidden");
+  $("inputCloudPasscode").value = "";
+  setTimeout(() => $("inputCloudPasscode").focus(), 50);
+}
+
+async function loadDashboard() {
+  if (IS_CLOUD_MODE) {
+    await loadCloudDashboard();
+    return;
+  }
+  try {
+    const data = await apiFetch("/api/dashboard");
+    applyDashboardData(data);
+
+    if (data.job && data.job.status === "running") {
+      startJobPolling();
+    }
+  } catch (err) {
+    console.error("Dashboard-Fehler:", err);
+  }
+}
+
+function startJobPolling() {
+  if (state.pollTimer) return;
+  state.pollTimer = setInterval(async () => {
+    try {
+      const job = await apiFetch("/api/job");
+      renderJobBanner(job);
+      if (job.status !== "running") {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        await loadDashboard();
+        if (state.activeTab === "logs") await loadLogs();
+      }
+    } catch (err) {
+      console.error("Polling-Fehler:", err);
+    }
+  }, 1500);
+}
+
+function openLoginModal() {
+  $("inputMoodlePass").value = "";
+  $("loginModal").classList.remove("hidden");
+  setTimeout(() => $("inputMoodleUser").focus(), 50);
+}
+
+function closeLoginModal() {
+  $("inputMoodlePass").value = "";
+  $("loginModal").classList.add("hidden");
+}
+
+async function submitCredentialLogin(event) {
+  event.preventDefault();
+  const username = $("inputMoodleUser").value.trim();
+  const password = $("inputMoodlePass").value;
+  const remember = $("inputRememberLogin").checked;
+  if (!username || !password) return;
+  closeLoginModal();
+  try {
+    const job = await apiFetch("/api/actions/login-credentials", {
+      method: "POST",
+      body: JSON.stringify({ username, password, remember }),
+    });
+    renderJobBanner(job);
+    startJobPolling();
+  } catch (err) {
+    renderJobBanner({ status: "error", message: err.message });
+  }
+}
+
+async function triggerBrowserLogin() {
+  closeLoginModal();
+  try {
+    const job = await apiFetch("/api/actions/login", { method: "POST" });
+    renderJobBanner(job);
+    startJobPolling();
+  } catch (err) {
+    renderJobBanner({ status: "error", message: err.message });
+  }
+}
+
+function triggerLogin() {
+  openLoginModal();
+}
+
+async function triggerScan(sendEmail) {
+  try {
+    const job = await apiFetch("/api/actions/scan", {
+      method: "POST",
+      body: JSON.stringify({ send_email: sendEmail, visible: false }),
+    });
+    renderJobBanner(job);
+    startJobPolling();
+  } catch (err) {
+    renderJobBanner({ status: "error", message: err.message });
+  }
+}
+
+async function loadSettingsForm() {
+  try {
+    const s = await apiFetch("/api/settings");
+    $("inputGeminiKey").value = "";
+    $("inputSmtpPass").value = "";
+    $("badgeGeminiStatus").textContent = s.ai_configured
+      ? `✅ Gespeichert (${s.gemini_api_key_masked})`
+      : "⚠️ Noch nicht hinterlegt";
+    $("badgeEmailStatus").textContent = s.email_configured
+      ? `✅ Gespeichert (${s.smtp_app_password_masked})`
+      : "⚠️ Noch nicht hinterlegt";
+    $("inputGeminiModel").value = s.gemini_model || "gemini-4-hydrogen";
+    $("inputCourseFilter").value = s.moodle_course_filter || "inprogress";
+    $("inputLookback").value = s.lookback_hours || 48;
+    $("inputEmailTo").value = s.email_to || "";
+    $("inputSmtpUser").value = s.smtp_user || "";
+    $("inputSmtpHost").value = s.smtp_host || "smtp.gmail.com";
+    $("inputSmtpPort").value = s.smtp_port || 587;
+  } catch (err) {
+    console.error("Settings laden fehlgeschlagen:", err);
+  }
+}
+
+function showSettingsFeedback(message, isOk) {
+  const el = $("settingsFeedback");
+  el.textContent = message;
+  el.className = `feedback-msg ${isOk ? "ok" : "err"}`;
+  el.classList.remove("hidden");
+}
+
+async function saveSettings(event) {
+  event.preventDefault();
+  const payload = {
+    gemini_api_key: $("inputGeminiKey").value || null,
+    gemini_model: $("inputGeminiModel").value,
+    moodle_course_filter: $("inputCourseFilter").value,
+    lookback_hours: parseInt($("inputLookback").value, 10) || 48,
+    email_to: $("inputEmailTo").value,
+    smtp_user: $("inputSmtpUser").value,
+    smtp_app_password: $("inputSmtpPass").value || null,
+    smtp_host: $("inputSmtpHost").value,
+    smtp_port: parseInt($("inputSmtpPort").value, 10) || 587,
+  };
+  try {
+    const res = await apiFetch("/api/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    showSettingsFeedback(`✅ ${res.message}`, true);
+    await loadSettingsForm();
+    await loadDashboard();
+  } catch (err) {
+    showSettingsFeedback(`❌ ${err.message}`, false);
+  }
+}
+
+async function sendTestEmail() {
+  const btn = $("btnTestEmail");
+  btn.disabled = true;
+  showSettingsFeedback("⏳ Sende Test-E-Mail…", true);
+  try {
+    const res = await apiFetch("/api/actions/test-email", { method: "POST" });
+    showSettingsFeedback(`✅ ${res.message}`, true);
+  } catch (err) {
+    showSettingsFeedback(`❌ ${err.message}`, false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadLogs() {
+  try {
+    const data = await apiFetch("/api/logs?lines=150");
+    $("logsPre").textContent = data.lines.length
+      ? data.lines.join("\n")
+      : "Noch keine Log-Einträge vorhanden.";
+    $("logsPre").scrollTop = $("logsPre").scrollHeight;
+  } catch (err) {
+    $("logsPre").textContent = `Fehler beim Laden: ${err.message}`;
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".tab, .mobile-nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+  document.querySelectorAll("[data-goto-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.gotoTab));
+  });
+
+  $("cloudUnlockForm").addEventListener("submit", handleCloudUnlock);
+  $("btnCloudLock").addEventListener("click", lockCloudApp);
+
+  $("btnLogin").addEventListener("click", openLoginModal);
+  $("btnSetupLogin").addEventListener("click", openLoginModal);
+  $("btnCloseLoginModal").addEventListener("click", closeLoginModal);
+  $("loginModal").addEventListener("click", (e) => {
+    if (e.target === $("loginModal")) closeLoginModal();
+  });
+  $("loginCredentialsForm").addEventListener("submit", submitCredentialLogin);
+  $("btnBrowserLogin").addEventListener("click", triggerBrowserLogin);
+  $("btnScan").addEventListener("click", () => triggerScan(false));
+  $("btnScanEmail").addEventListener("click", () => triggerScan(true));
+
+  $("briefingHistorySelect").addEventListener("change", async (e) => {
+    const id = e.target.value;
+    if (!id) return;
+    if (IS_CLOUD_MODE) {
+      const cached = state.dashboard?.briefings_by_id?.[String(id)];
+      if (cached) renderBriefing(cached);
+      return;
+    }
+    try {
+      const briefing = await apiFetch(`/api/briefings/${id}`);
+      renderBriefing(briefing);
+    } catch (err) {
+      console.error("Briefing laden fehlgeschlagen:", err);
+    }
+  });
+
+  $("taskSearch").addEventListener("input", applyTaskFilters);
+  $("taskCourseFilter").addEventListener("change", applyTaskFilters);
+  document.querySelectorAll("#taskStatusChips .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll("#taskStatusChips .chip").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      state.taskStatusFilter = chip.dataset.status;
+      applyTaskFilters();
+    });
+  });
+
+  $("settingsForm").addEventListener("submit", saveSettings);
+  $("btnTestEmail").addEventListener("click", sendTestEmail);
+  $("btnRefreshLogs").addEventListener("click", loadLogs);
+}
+
+window.triggerLogin = triggerLogin;
+window.switchTab = switchTab;
+window.toggleTaskDetails = toggleTaskDetails;
+window.loadTaskSummary = loadTaskSummary;
+
+document.addEventListener("DOMContentLoaded", () => {
+  initTheme();
+  bindEvents();
+  loadDashboard();
+});

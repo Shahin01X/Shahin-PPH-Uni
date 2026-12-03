@@ -1,0 +1,9 @@
+playwright>=1.50.0
+google-genai>=3.5.0
+python-dotenv>=1.0.1
+markdown>=3.7
+beautifulsoup4>=4.12.3
+tzdata>=2024.1
+fastapi>=0.115.0
+uvicorn>=0.32.0
+cryptography>=42.0.0

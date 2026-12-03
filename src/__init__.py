@@ -1,0 +1,1 @@
+"""Moodle Daily Briefing package."""

@@ -1,0 +1,21 @@
+# Geheimnisse & lokale Konfiguration
+.env
+
+# Virtuelle Umgebung & Python-Caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Persistentes Browser-Profil (enthaelt SSO-Cookies!)
+.playwright_profile/
+
+# Laufzeitdaten, Datenbank, Logs, Vorschauen & Cloud-Build
+data/
+logs/
+output/
+docs/
+*.log
+*.db
+*.sqlite3

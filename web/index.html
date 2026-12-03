@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1e3a8a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="PPH Uni" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/icon.svg" />
+  <title>Shahin PPH Uni · Moodle Daily Briefing</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">🎓</div>
+        <div>
+          <h1>Shahin PPH Uni</h1>
+          <p class="brand-sub">PPH Augustinum · KI-gestützter Tagesüberblick</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="sessionPill" class="status-pill pill-muted">Prüfe Status…</span>
+        <button id="btnLogin" class="btn btn-secondary local-only" title="Öffnet Chromium für den Moodle-SSO/2FA-Login">
+          🔑 Moodle Login
+        </button>
+        <button id="btnScan" class="btn btn-primary local-only" title="Scannt Moodle im Hintergrund und aktualisiert das Dashboard">
+          🔄 Jetzt aktualisieren
+        </button>
+        <button id="btnScanEmail" class="btn btn-accent local-only" title="Scannt Moodle, aktualisiert das Dashboard und sendet die E-Mail">
+          ✉️ Scan &amp; E-Mail
+        </button>
+        <button id="btnCloudLock" class="btn btn-secondary cloud-only hidden" title="App auf diesem Handy wieder sperren">
+          🔒 Sperren
+        </button>
+        <button id="btnTheme" class="btn btn-icon" title="Hell/Dunkel umschalten" aria-label="Theme wechseln">
+          🌙
+        </button>
+      </div>
+    </header>
+
+    <!-- Live Job / Alert Banner -->
+    <div id="jobBanner" class="job-banner hidden" role="status" aria-live="polite">
+      <div class="job-banner-left">
+        <span id="jobSpinner" class="spinner hidden"></span>
+        <span id="jobIcon" class="job-icon">ℹ️</span>
+        <div>
+          <strong id="jobTitle">Status</strong>
+          <p id="jobMessage"></p>
+        </div>
+      </div>
+      <div id="jobActions" class="job-banner-actions"></div>
+    </div>
+
+    <!-- Setup Checklist (auto-hides once everything is configured) -->
+    <section id="setupCard" class="setup-card hidden">
+      <div class="setup-header">
+        <div>
+          <h2>🚀 Schnellstart – in 3 Schritten startklar</h2>
+          <p>Richte dein Briefing direkt hier im Browser ein – ohne Dateien manuell bearbeiten zu müssen.</p>
+        </div>
+      </div>
+      <div class="setup-steps">
+        <div id="stepAi" class="setup-step">
+          <span class="step-badge">1</span>
+          <div class="step-body">
+            <strong>Gemini API-Key eintragen</strong>
+            <small>Für die tägliche KI-Priorisierung (gemini-4-hydrogen)</small>
+          </div>
+          <button class="btn btn-sm btn-secondary" data-goto-tab="settings">Einstellungen</button>
+        </div>
+        <div id="stepMoodle" class="setup-step">
+          <span class="step-badge">2</span>
+          <div class="step-body">
+            <strong>Einmalig in Moodle einloggen</strong>
+            <small>Inkl. Uni-SSO &amp; 2FA – bleibt danach lokal gespeichert</small>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btnSetupLogin">Login öffnen</button>
+        </div>
+        <div id="stepEmail" class="setup-step">
+          <span class="step-badge">3</span>
+          <div class="step-body">
+            <strong>Gmail App-Passwort hinterlegen</strong>
+            <small>Für den automatischen E-Mail-Versand um 08:00 Uhr</small>
+          </div>
+          <button class="btn btn-sm btn-secondary" data-goto-tab="settings">Einstellungen</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- KPI Strip -->
+    <section class="kpi-grid" aria-label="Kennzahlen">
+      <article class="kpi-card kpi-critical">
+        <div class="kpi-label">🔴 Kritisch (≤ 48 h)</div>
+        <div id="kpiCritical" class="kpi-value">–</div>
+        <div class="kpi-hint">Offene Fristen heute &amp; morgen</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">📋 Offene Aufgaben</div>
+        <div id="kpiOpenTasks" class="kpi-value">–</div>
+        <div id="kpiTotalTasks" class="kpi-hint">Gesamt erfasst: –</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">📚 Aktive Kurse</div>
+        <div id="kpiCourses" class="kpi-value">–</div>
+        <div id="kpiFilterLabel" class="kpi-hint">Filter: Laufend</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">🟢 Neuigkeiten &amp; Dateien</div>
+        <div id="kpiNews" class="kpi-value">–</div>
+        <div id="kpiLastRun" class="kpi-hint">Noch kein Scan</div>
+      </article>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="briefing" role="tab" aria-selected="true">☀️ Tages-Briefing</button>
+      <button class="tab" data-tab="tasks" role="tab" aria-selected="false">✅ Aufgaben &amp; Fristen</button>
+      <button class="tab" data-tab="courses" role="tab" aria-selected="false">📚 Kurse &amp; Neuigkeiten</button>
+      <button class="tab local-only" data-tab="settings" role="tab" aria-selected="false">⚙️ Einstellungen</button>
+      <button class="tab local-only" data-tab="logs" role="tab" aria-selected="false">📜 Protokoll</button>
+    </nav>
+
+    <!-- Main Tab Panels -->
+    <main class="main-content">
+      <!-- TAB 1: BRIEFING -->
+      <section id="tab-briefing" class="tab-panel active">
+        <div class="panel-toolbar">
+          <div class="toolbar-group">
+            <label for="briefingHistorySelect" class="sr-only">Briefing-Verlauf</label>
+            <select id="briefingHistorySelect" class="select-input">
+              <option value="">Noch kein Briefing vorhanden</option>
+            </select>
+            <span id="briefingMeta" class="meta-text"></span>
+          </div>
+          <a id="moodleDirectLink" href="https://lms.pph-augustinum.at/my/" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-secondary">
+            Moodle öffnen ↗
+          </a>
+        </div>
+
+        <div id="briefingContainer" class="briefing-grid">
+          <div class="empty-state">
+            <div class="empty-icon">☀️</div>
+            <h3>Noch kein Tages-Briefing erstellt</h3>
+            <p>Klicke oben auf <strong>„🔑 Moodle Login“</strong>, um dich einmalig einzuloggen, und anschließend auf <strong>„🔄 Jetzt aktualisieren“</strong>.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: TASKS -->
+      <section id="tab-tasks" class="tab-panel">
+        <div class="panel-toolbar">
+          <div class="toolbar-group wrap">
+            <input id="taskSearch" type="search" class="text-input" placeholder="Aufgabe oder Kurs suchen…" />
+            <select id="taskCourseFilter" class="select-input">
+              <option value="">Alle Kurse</option>
+            </select>
+            <div class="chip-group" id="taskStatusChips">
+              <button class="chip active" data-status="open">Offen</button>
+              <button class="chip" data-status="overdue">Überfällig</button>
+              <button class="chip" data-status="done">Abgegeben</button>
+              <button class="chip" data-status="all">Alle</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tasksContainer" class="task-list"></div>
+      </section>
+
+      <!-- TAB 3: COURSES & NEWS -->
+      <section id="tab-courses" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3>📚 Aktive Kurse</h3>
+              <span id="coursesCountBadge" class="badge">0</span>
+            </div>
+            <div id="coursesList" class="item-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>📣 Foren &amp; Ankündigungen</h3>
+              <span id="annsCountBadge" class="badge">0</span>
+            </div>
+            <div id="announcementsList" class="item-list"></div>
+          </div>
+        </div>
+
+        <div class="card mt-lg">
+          <div class="card-header">
+            <h3>📄 Erfasste Materialien &amp; Dateien</h3>
+            <span id="matsCountBadge" class="badge">0</span>
+          </div>
+          <div id="materialsList" class="materials-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS -->
+      <section id="tab-settings" class="tab-panel">
+        <form id="settingsForm" class="settings-grid">
+          <div class="card">
+            <h3>🤖 Gemini KI &amp; Moodle</h3>
+            <div class="form-field">
+              <label for="inputGeminiKey">Gemini API-Key <span id="badgeGeminiStatus" class="inline-badge"></span></label>
+              <input id="inputGeminiKey" type="password" class="text-input full" placeholder="Neuen API-Key eingeben (leer lassen = unverändert)" autocomplete="off" />
+              <small>Kostenlos erstellbar unter <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.</small>
+            </div>
+
+            <div class="form-field">
+              <label for="inputGeminiModel">Gemini-Modell</label>
+              <select id="inputGeminiModel" class="select-input full">
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Empfohlen – schnell &amp; ausgewogen)</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ultra-schnell &amp; sehr stabil)</option>
+                <option value="gemini-4-argon">gemini-4-argon (Starkes Reasoning, effizient)</option>
+                <option value="gemini-4-neon">gemini-4-neon (Höchste Intelligenz)</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label for="inputCourseFilter">Welche Moodle-Kurse scannen?</label>
+              <select id="inputCourseFilter" class="select-input full">
+                <option value="inprogress">Nur laufende/aktive Kurse (Empfohlen)</option>
+                <option value="favourites">Nur als Favorit markierte Kurse</option>
+                <option value="all">Alle eingeschriebenen Kurse</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label for="inputLookback">Zeitraum für neue Forenbeiträge (Stunden)</label>
+              <input id="inputLookback" type="number" min="6" max="168" class="text-input full" value="48" />
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>✉️ E-Mail-Versand (Gmail SMTP)</h3>
+            <div class="form-field">
+              <label for="inputEmailTo">Empfänger-Adresse (Uni-Mail)</label>
+              <input id="inputEmailTo" type="email" class="text-input full" placeholder="Shahin.Roushanzamir@pph-augustinum.at" />
+            </div>
+
+            <div class="form-field">
+              <label for="inputSmtpUser">Gmail-Absenderkonto</label>
+              <input id="inputSmtpUser" type="email" class="text-input full" placeholder="deine.gmail@gmail.com" />
+            </div>
+
+            <div class="form-field">
+              <label for="inputSmtpPass">Google App-Passwort (16 Zeichen) <span id="badgeEmailStatus" class="inline-badge"></span></label>
+              <input id="inputSmtpPass" type="password" class="text-input full" placeholder="Neues App-Passwort eingeben (leer lassen = unverändert)" autocomplete="off" />
+              <small>Im Google-Konto unter <strong>Sicherheit → Bestätigung in zwei Schritten → App-Passwörter</strong> erstellen. Leerzeichen werden automatisch entfernt.</small>
+            </div>
+
+            <div class="form-row">
+              <div class="form-field">
+                <label for="inputSmtpHost">SMTP-Server</label>
+                <input id="inputSmtpHost" type="text" class="text-input full" value="smtp.gmail.com" />
+              </div>
+              <div class="form-field">
+                <label for="inputSmtpPort">Port</label>
+                <input id="inputSmtpPort" type="number" class="text-input full" value="587" />
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">💾 Einstellungen speichern</button>
+              <button type="button" id="btnTestEmail" class="btn btn-secondary">✉️ Test-E-Mail senden</button>
+            </div>
+            <div id="settingsFeedback" class="feedback-msg hidden"></div>
+          </div>
+        </form>
+      </section>
+
+      <!-- TAB 5: LOGS -->
+      <section id="tab-logs" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h3>🕒 Letzte Durchläufe</h3>
+          </div>
+          <div id="runsTableContainer" class="table-wrap"></div>
+        </div>
+
+        <div class="card mt-lg">
+          <div class="card-header">
+            <h3>📜 Anwendungsprotokoll (logs/app.log)</h3>
+            <button id="btnRefreshLogs" class="btn btn-sm btn-secondary">Aktualisieren</button>
+          </div>
+          <pre id="logsPre" class="log-viewer">Lade Protokoll…</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Moodle Login Modal -->
+  <div id="loginModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="loginModalTitle">🔑 Moodle Login (PPH Augustinum)</h2>
+        <button type="button" id="btnCloseLoginModal" class="btn btn-icon" aria-label="Schließen">✕</button>
+      </div>
+      <p class="modal-desc">
+        Melde dich einmalig direkt hier an. Die Session-Cookies bleiben lokal erhalten.
+      </p>
+      <form id="loginCredentialsForm">
+        <div class="form-field">
+          <label for="inputMoodleUser">Moodle-Anmeldename</label>
+          <input id="inputMoodleUser" type="text" class="text-input full" placeholder="Dein PPH Moodle-Anmeldename" required autocomplete="username" />
+        </div>
+        <div class="form-field">
+          <label for="inputMoodlePass">Moodle-Kennwort</label>
+          <input id="inputMoodlePass" type="password" class="text-input full" placeholder="Dein PPH Moodle-Kennwort" required autocomplete="current-password" />
+        </div>
+        <label class="checkbox-row">
+          <input id="inputRememberLogin" type="checkbox" checked />
+          <span>Automatisch angemeldet bleiben (Windows-DPAPI-verschlüsselt für das tägliche 08:00-Briefing, da PPH-Moodle nach 2 Std. abmeldet)</span>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" id="btnSubmitCredLogin" class="btn btn-primary full-width">🔓 Jetzt in Moodle einloggen</button>
+        </div>
+      </form>
+      <div class="modal-divider"><span>oder (falls 2FA / externes SSO nötig ist)</span></div>
+      <button type="button" id="btnBrowserLogin" class="btn btn-secondary full-width">
+        🌐 Externes Browserfenster öffnen
+      </button>
+      <small class="modal-footnote">
+        Tipp: Falls sich das Browserfenster nicht im Vordergrund öffnet, kannst du alternativ einfach <code>moodle_login.bat</code> im Projektordner doppelklicken.
+      </small>
+    </div>
+  </div>
+
+  <!-- Cloud Lock Screen Modal (nur im verschlüsselten Handy-Cloud-Modus aktiv) -->
+  <div id="cloudLockOverlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cloudLockTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="cloudLockTitle">🔒 Shahin PPH Uni</h2>
+      </div>
+      <p class="modal-desc">
+        Deine Moodle-Daten sind Ende-zu-Ende verschlüsselt gespeichert. Gib dein persönliches App-Passwort ein, um sie lokal auf diesem Gerät zu entschlüsseln.
+      </p>
+      <form id="cloudUnlockForm">
+        <div class="form-field">
+          <label for="inputCloudPasscode">App-Passwort</label>
+          <input id="inputCloudPasscode" type="password" class="text-input full" placeholder="Dein persönliches App-Passwort" required autocomplete="current-password" />
+        </div>
+        <label class="checkbox-row">
+          <input id="inputCloudRemember" type="checkbox" checked />
+          <span>Auf diesem Handy eingeloggt bleiben</span>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" id="btnCloudUnlock" class="btn btn-primary full-width">🔓 Entsperren</button>
+        </div>
+        <div id="cloudLockError" class="feedback-msg err hidden"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Navigation Bar -->
+  <nav class="mobile-bottom-nav" aria-label="Mobile Navigation">
+    <button class="mobile-nav-btn active" data-tab="briefing">
+      <span class="mobile-nav-icon">☀️</span>
+      <span>Briefing</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="tasks">
+      <span class="mobile-nav-icon">✅</span>
+      <span>Aufgaben</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="courses">
+      <span class="mobile-nav-icon">📚</span>
+      <span>Kurse</span>
+    </button>
+    <button class="mobile-nav-btn local-only" data-tab="settings">
+      <span class="mobile-nav-icon">⚙️</span>
+      <span>Setup</span>
+    </button>
+    <button class="mobile-nav-btn local-only" data-tab="logs">
+      <span class="mobile-nav-icon">📜</span>
+      <span>Logs</span>
+    </button>
+  </nav>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

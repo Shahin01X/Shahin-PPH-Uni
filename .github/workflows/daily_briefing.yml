@@ -1,0 +1,92 @@
+name: Shahin PPH Uni – Cloud Handy-App
+
+on:
+  schedule:
+    # Jeden Morgen (~08:00 MEZ) und Abend (~18:00 MEZ) automatisch aktualisieren
+    - cron: "0 7 * * *"
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+    inputs:
+      send_email:
+        description: "Auch per E-Mail senden (falls Gmail-Secrets gesetzt sind)?"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v4
+
+      - name: Python 3.12 einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Letzten Moodle-Stand (SQLite) aus Cache laden
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: moodle-state-${{ github.run_id }}
+          restore-keys: |
+            moodle-state-
+
+      - name: Abhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Playwright Chromium installieren
+        run: playwright install --with-deps chromium
+
+      - name: Moodle scannen, KI-Briefing erstellen & Handy-App verschlüsseln
+        env:
+          MOODLE_USERNAME: ${{ secrets.MOODLE_USERNAME }}
+          MOODLE_PASSWORD: ${{ secrets.MOODLE_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          APP_PASSCODE: ${{ secrets.APP_PASSCODE }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          EMAIL_FROM: ${{ secrets.SMTP_USER }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO || 'Shahin.Roushanzamir@pph-augustinum.at' }}
+          MOODLE_BASE_URL: "https://lms.pph-augustinum.at"
+          MOODLE_COURSE_FILTER: "inprogress"
+          GEMINI_MODEL: "gemini-4-hydrogen"
+          TIMEZONE: "Europe/Vienna"
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.send_email }}" = "false" ]; then
+            python main.py --cloud-run --no-email
+          else
+            python main.py --cloud-run
+          fi
+
+      - name: GitHub Pages vorbereiten
+        uses: actions/configure-pages@v5
+
+      - name: Handy-App hochladen
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Auf GitHub Pages veröffentlichen
+        id: deployment
+        uses: actions/deploy-pages@v4
