@@ -19,9 +19,10 @@ from src.storage import MoodleDiff, MoodleSnapshot, MoodleTask
 logger = logging.getLogger("moodle_briefing.ai")
 
 FALLBACK_MODELS: tuple[str, ...] = (
-    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
-    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-4-neon",
 )
 
 SYSTEM_INSTRUCTION = """Du bist der persönliche, pragmatische Studien-Assistent für ein Studium an der PPH Augustinum.
@@ -406,24 +407,12 @@ def _call_gemini_with_fallback(
         except Exception as exc:
             last_error = exc
             err_str = str(exc).lower()
-            is_transient = any(
+            is_auth_error = any(
                 tok in err_str
-                for tok in (
-                    "503",
-                    "429",
-                    "unavailable",
-                    "high demand",
-                    "overloaded",
-                    "resource_exhausted",
-                    "timeout",
-                    "timed out",
-                    "zeitüberschreitung",
-                    "readtimeout",
-                    "connecttimeout",
-                )
+                for tok in ("api_key_invalid", "invalid api key", "permission_denied", "401", "403")
             )
             logger.warning("Gemini-Aufruf mit %s fehlgeschlagen: %s", model_name, exc)
-            if not is_transient:
+            if is_auth_error:
                 raise
 
     logger.warning(
@@ -536,7 +525,7 @@ def summarize_task(
 
     client = genai.Client(api_key=settings.gemini_api_key)
     # Prefer fast model first for responsive on-click UI summaries, then fall back
-    candidates: list[str] = ["gemini-3.5-flash-lite", settings.gemini_model, "gemini-4-argon"]
+    candidates: list[str] = ["gemini-3.5-flash-lite", settings.gemini_model, "gemini-4-carbon"]
     deduped: list[str] = []
     for m in candidates:
         if m and m not in deduped:
