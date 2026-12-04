@@ -766,6 +766,7 @@ class StateStore:
                        date_iso, date_label, time_label, location,
                        what_i_need, description, source_name, source_url, updated_at
                 FROM course_events
+                WHERE LOWER(category) NOT IN ('einheit/lv', 'vorlesung', 'seminar', 'vu', 'vo')
                 ORDER BY COALESCE(date_iso, '9999-12-31') ASC, course_name COLLATE NOCASE, title COLLATE NOCASE
                 """
             ).fetchall()
@@ -777,7 +778,7 @@ class StateStore:
                 "SELECT COUNT(*) AS cnt, MAX(analyzed_at) AS last_at FROM analyzed_sources"
             ).fetchone()
             ev_row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM course_events"
+                "SELECT COUNT(*) AS cnt FROM course_events WHERE LOWER(category) NOT IN ('einheit/lv', 'vorlesung', 'seminar', 'vu', 'vo')"
             ).fetchone()
             return {
                 "analyzed_sources_count": int(src_row["cnt"] or 0) if src_row else 0,

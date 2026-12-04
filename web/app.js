@@ -577,9 +577,8 @@ function categoryClass(cat) {
   if (c.includes("prüfung") || c.includes("pruefung")) return "cat-pruefung";
   if (c.includes("abgabe")) return "cat-abgabe";
   if (c.includes("präsentation") || c.includes("praesentation")) return "cat-praesentation";
-  if (c.includes("hospitation")) return "cat-hospitation";
-  if (c.includes("einheit")) return "cat-einheit";
-  return "";
+  if (c.includes("hospitation") || c.includes("anmeldung")) return "cat-hospitation";
+  return "cat-einheit";
 }
 
 function categoryIcon(cat) {
@@ -587,8 +586,8 @@ function categoryIcon(cat) {
   if (c.includes("prüfung") || c.includes("pruefung")) return "🔴";
   if (c.includes("abgabe")) return "📝";
   if (c.includes("präsentation") || c.includes("praesentation")) return "🎤";
+  if (c.includes("anmeldung")) return "📌";
   if (c.includes("hospitation")) return "🏫";
-  if (c.includes("einheit")) return "🎓";
   return "📅";
 }
 
@@ -641,16 +640,20 @@ function applyEventFilters() {
     const isPast = evDate !== null && evDate < today;
 
     if (mode === "upcoming" && isPast) return false;
-    if (mode === "important") {
+    if (mode === "exams") {
       if (isPast) return false;
       const cat = (ev.category || "").toLowerCase();
-      if (!cat.includes("prüfung") && !cat.includes("abgabe") && !cat.includes("präsentation")) {
-        return false;
-      }
+      if (!cat.includes("prüfung") && !cat.includes("pruefung")) return false;
     }
-    if (mode === "sessions") {
+    if (mode === "submissions") {
+      if (isPast) return false;
       const cat = (ev.category || "").toLowerCase();
-      if (!cat.includes("einheit") && !cat.includes("hospitation")) return false;
+      if (!cat.includes("abgabe")) return false;
+    }
+    if (mode === "other") {
+      if (isPast) return false;
+      const cat = (ev.category || "").toLowerCase();
+      if (cat.includes("prüfung") || cat.includes("pruefung") || cat.includes("abgabe")) return false;
     }
     return true;
   });

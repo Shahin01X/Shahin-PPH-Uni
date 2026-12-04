@@ -48,30 +48,62 @@ EVENT_SYSTEM_INSTRUCTION = """Du bist ein extrem gründlicher Studien-Assistent 
 Du erhältst sämtliche Inhalte eines einzelnen Moodle-Kurses: Kursseite, Textboxen, Textseiten, Foren-Ankündigungen, Aufgaben sowie extrahierte Texte aus hochgeladenen Excel-, PDF-, Word- und PowerPoint-Dateien.
 
 Deine Aufgabe:
-Extrahiere ALLE konkreten Termine, Fristen, Prüfungen, Lehrveranstaltungs-Einheiten, Präsentationen, Reflexionsgespräche, Hospitationen und Abgaben für das aktuelle Studienjahr (ab Oktober 2026 bis Ende 2027), die in diesen Kursunterlagen vorkommen.
+Extrahiere AUSSCHLIESSLICH konkrete To-dos, Fristen und wichtige Leistungs-/Sondertermine, die man zu Hause erledigen, vorbereiten oder wahrnehmen muss (ab Oktober 2026 bis Ende 2027):
+- Prüfungen, Klausuren, Tests, Oral Exams, Reflexionsgespräche
+- Abgaben, Hausübungen, Arbeitsaufträge, Reflexionen, Formulare
+- Präsentationen & Referate
+- Anmeldefristen (z.B. für Veranstaltungen oder Prüfungen)
+- Hospitationen oder verpflichtende Sondertage mit eigener Vorbereitung
+
+EXTREM WICHTIG – STRIKT WEGLASSEN (steht bereits im Stundenplan auf Uniclo):
+- KEINE regulären Vorlesungen (VO), VUs, Seminare (SE), Übungen (UE), Proseminare!
+- KEINE normalen LV-Einheiten oder Blöcke wie „1. Einheit“, „2. Einheit“, „Block 1“, „Block 2“, „Termin 1“!
+- KEINE regulären Sprechstunden oder Nachbesprechungen ohne eigene Hausaufgabe/Abgabe!
+- KEINE bereits als „Bereits abgegeben“ markierten Aufgaben!
 
 Gib AUSSCHLIESSLICH ein gültiges JSON-Array zurück (kein Markdown, kein Text davor oder danach).
 Jedes Objekt im Array hat exakt diese Felder:
 {
-  "title": "Kurzer, klarer Name des Termins (Was ist es? z.B. 'Reflexionsgespräche (7. Einheit)', 'Abgabe Gesamtreflexion', 'Prüfung Mathematik')",
-  "category": "Prüfung" | "Abgabe" | "Präsentation" | "Einheit/LV" | "Hospitation" | "Termin",
+  "title": "Kurzer, klarer Name (Was ist zu erledigen/vorzubereiten? z.B. 'Prüfung Linguistische Grundlagen (Termin 1)', 'Abgabe Gesamtreflexion', 'Reflexionsgespräche (Gruppe P1c2)')",
+  "category": "Prüfung" | "Abgabe" | "Präsentation" | "Anmeldung" | "Hospitation" | "Termin",
   "date_iso": "YYYY-MM-DD" oder "YYYY-MM-DDTHH:MM" (exaktes Datum für die Sortierung, oder null falls nur vage wie 'Ende Jänner'),
-  "date_label": "Lesbares deutsches Datum, z.B. 'Mi, 20.01.2027' oder '20. & 22.01.2027'",
-  "time_label": "Uhrzeit falls angegeben, z.B. '09:00–12:00 Uhr' oder 'Bis 23:59 Uhr', sonst ''",
+  "date_label": "Lesbares deutsches Datum, z.B. 'Mi, 20.01.2027' oder 'Fr, 18.12.2026'",
+  "time_label": "Uhrzeit falls angegeben, z.B. '09:15 Uhr' oder 'Bis 23:59 Uhr', sonst ''",
   "location": "Raum, Gebäude, Online/Zoom oder Schule falls angegeben, sonst ''",
-  "what_i_need": "Konkrete Angaben, was man dafür braucht/mitbringen/vorbereiten muss (Dateien, Bücher, Lektüre, Laptop, Ausdrucke, Aufgaben). Falls nichts Spezielles steht: 'Keine besonderen Unterlagen angegeben.'",
-  "description": "1–2 kurze Sätze, worum es bei diesem Termin geht.",
+  "what_i_need": "Konkrete Angaben, was man zu Hause vorbereiten/erledigen/mitbringen muss (Dateien, Formatvorgaben, Bücher, Lektüre, Laptop, Ausdrucke). Falls nichts Spezielles steht: 'Keine besonderen Unterlagen angegeben.'",
+  "description": "1–2 kurze Sätze, worum es geht.",
   "source_name": "Exakter Name des Dokuments / der Seite, in der der Termin gefunden wurde",
   "source_url": "Exakte URL der Quelle aus den übergebenen Dokumenten"
 }
 
-WICHTIGE REGELN:
-1. IGNORIERE historische Jahreszahlen aus Literaturverzeichnissen, Quellenangaben, Büchern oder Gesetzen (z.B. 1998, 2015, 2022, 2024)! Nimm nur echte Studientermine/Fristen ab Herbst 2026 (WS 2026/27 & SS 2027).
-2. Wenn ein Datum nur als Tag.Monat ohne Jahr steht (z.B. '18.12.' oder '20.01.'), ergänze sinnvoll das aktuelle Studienjahr (Okt–Dez = 2026, Jan–Jul = 2027).
+WEITERE REGELN:
+1. IGNORIERE historische Jahreszahlen aus Literaturverzeichnissen, Quellenangaben, Büchern oder Gesetzen (z.B. 1998, 2015, 2022, 2024)!
+2. Wenn ein Datum nur als Tag.Monat ohne Jahr steht (z.B. '18.12.' oder '20.01.'), ergänze sinnvoll das Studienjahr (Okt–Dez = 2026, Jan–Jul = 2027).
 3. Fasse doppelte Erwähnungen desselben Termins aus mehreren Dateien zu EINEM sauberen Eintrag zusammen und kombiniere dabei alle Hinweise bei `what_i_need`!
 4. Erfinde NIEMALS Termine, Uhrzeiten, Räume oder benötigte Materialien, die nicht in den Quellen stehen.
-5. Wenn in diesem Kurs wirklich keine Termine vorkommen, gib exakt `[]` zurück.
+5. Wenn in diesem Kurs nur reguläre Vorlesungen und keine eigenen Aufgaben/Prüfungen/Sondertermine vorkommen, gib exakt `[]` zurück.
 """
+
+REGULAR_CLASS_RE = re.compile(
+    r"(?:^\s*(?:vo|vu|se|ue|ps|lv)\b|^\s*\d+\.\s*(?:einheit|lv|termin)\b|"
+    r"\bblock\s*\d+\b|\bsprechstunde\b|\bnachbereitung\b)",
+    re.IGNORECASE,
+)
+ACTION_KEEP_RE = re.compile(
+    r"(?:prüfung|pruefung|klausur|exam|test|quiz|abgabe|frist|präsentation|praesentation|"
+    r"referat|reflexionsgespräch|reflexionsgespraech|anmeldung|hospitation|abzugeben|einreichen)",
+    re.IGNORECASE,
+)
+
+
+def is_regular_lecture_event(title: str, category: str) -> bool:
+    """Return True if an event looks like a routine timetable lecture/VO/VU/SE/Block."""
+    cat_low = (category or "").strip().lower()
+    if cat_low in {"einheit/lv", "vorlesung", "seminar", "vu", "vo"}:
+        return not bool(ACTION_KEEP_RE.search(title or ""))
+    if REGULAR_CLASS_RE.search(title or "") and not ACTION_KEEP_RE.search(title or ""):
+        return True
+    return False
 
 
 def _clean(text: str) -> str:
@@ -603,12 +635,16 @@ def _extract_events_with_gemini(
     raw_events = _parse_json_array(raw_response)
     normalized: list[dict[str, Any]] = []
     seen_sigs: set[str] = set()
-    valid_categories = {"Prüfung", "Abgabe", "Präsentation", "Einheit/LV", "Hospitation", "Termin"}
+    valid_categories = {"Prüfung", "Abgabe", "Präsentation", "Anmeldung", "Hospitation", "Termin"}
 
     for ev in raw_events:
         title = _clean(str(ev.get("title") or ""))
         date_label = _clean(str(ev.get("date_label") or ""))
         if not title or not date_label:
+            continue
+
+        raw_cat = str(ev.get("category") or "Termin").strip()
+        if is_regular_lecture_event(title, raw_cat):
             continue
 
         date_iso_raw = ev.get("date_iso")
@@ -618,9 +654,7 @@ def _extract_events_with_gemini(
                 continue
             date_iso = None
 
-        category = str(ev.get("category") or "Termin").strip()
-        if category not in valid_categories:
-            category = "Termin"
+        category = raw_cat if raw_cat in valid_categories else "Termin"
 
         sig = f"{course.course_id}|{title.lower()[:50]}|{date_iso or date_label.lower()}"
         if sig in seen_sigs:
@@ -654,13 +688,26 @@ def _merge_official_tasks(
     events: list[dict[str, Any]],
     store: StateStore,
 ) -> list[dict[str, Any]]:
-    """Ensure official Moodle assignments/quizzes with due dates are always represented in Termine."""
+    """Ensure open official Moodle assignments appear in Termine and already-submitted ones are removed."""
     dash = store.get_dashboard_data()
+    submitted_titles = [
+        (t.get("title") or "").strip().lower()
+        for t in dash.get("tasks", [])
+        if t.get("course_id") == course.course_id
+        and (t.get("status") or "").strip().lower() == "abgegeben"
+    ]
+    # Drop any Gemini-extracted event that corresponds to an already submitted Moodle assignment
+    merged: list[dict[str, Any]] = []
+    for ev in events:
+        ev_title_low = ev["title"].lower()
+        if any(st and (st in ev_title_low or ev_title_low in st) for st in submitted_titles):
+            continue
+        merged.append(ev)
+
     existing_keys = {
         (ev.get("date_iso") or "")[:10] + "|" + ev["title"].lower()[:25]
-        for ev in events
+        for ev in merged
     }
-    merged = list(events)
     for t in dash.get("tasks", []):
         if t.get("course_id") != course.course_id:
             continue

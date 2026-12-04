@@ -204,6 +204,7 @@ def export_cloud_pwa(
     index_html = index_html.replace('href="/static/', 'href="./')
     index_html = index_html.replace('src="/static/', 'src="./')
     for script_tag in (
+        '<script src="./app.js?v=6"></script>',
         '<script src="./app.js?v=5"></script>',
         '<script src="./app.js?v=4"></script>',
         '<script src="./app.js"></script>',
