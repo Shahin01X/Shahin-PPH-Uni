@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon.svg" />
   <title>Shahin PPH Uni · Moodle Daily Briefing</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <div class="app-shell">
@@ -158,6 +158,10 @@
       <section id="tab-events" class="tab-panel">
         <div class="panel-toolbar">
           <div class="toolbar-group wrap">
+            <div class="view-switch" id="eventViewSwitch" role="group" aria-label="Ansicht wechseln">
+              <button type="button" class="view-switch-btn active" data-view="list">📋 Liste</button>
+              <button type="button" class="view-switch-btn" data-view="calendar">🗓️ Kalender</button>
+            </div>
             <input id="eventSearch" type="search" class="text-input" placeholder="Termin, Fach oder Unterlagen suchen…" />
             <select id="eventCourseFilter" class="select-input">
               <option value="">Alle Fächer</option>
@@ -187,6 +191,7 @@
         </div>
         <div id="eventsMetaBar" class="meta-text" style="margin-bottom:14px;"></div>
         <div id="eventsContainer" class="events-timeline"></div>
+        <div id="calendarViewContainer" class="calendar-shell hidden"></div>
       </section>
 
       <!-- TAB 2: TASKS -->
@@ -459,6 +464,6 @@
     </button>
   </nav>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

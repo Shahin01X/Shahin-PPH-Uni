@@ -10,6 +10,10 @@ const state = {
   activeTab: "briefing",
   taskStatusFilter: "open",
   eventFilter: "upcoming",
+  eventViewMode: localStorage.getItem("shahin_pph_event_view") || "list",
+  calYear: new Date().getFullYear(),
+  calMonth: new Date().getMonth(), // 0..11
+  calSelectedDate: null, // YYYY-MM-DD
   expandedTasks: new Set(),
   loadingSummaries: new Set(),
   pollTimer: null,
@@ -632,10 +636,19 @@ function renderEvents(events, courses, meta) {
   applyEventFilters();
 }
 
-function applyEventFilters() {
-  const container = $("eventsContainer");
-  if (!state.dashboard) return;
+function setEventViewMode(mode) {
+  state.eventViewMode = mode === "calendar" ? "calendar" : "list";
+  localStorage.setItem("shahin_pph_event_view", state.eventViewMode);
+  document.querySelectorAll("#eventViewSwitch .view-switch-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === state.eventViewMode);
+  });
+  $("eventsContainer").classList.toggle("hidden", state.eventViewMode !== "list");
+  $("calendarViewContainer").classList.toggle("hidden", state.eventViewMode !== "calendar");
+  applyEventFilters();
+}
 
+function getUnifiedFilteredEvents() {
+  if (!state.dashboard) return [];
   const events = state.dashboard.events || [];
   const query = $("eventSearch").value.trim().toLowerCase();
   const courseId = $("eventCourseFilter").value;
@@ -644,7 +657,7 @@ function applyEventFilters() {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  const filtered = events.filter((ev) => {
+  return events.filter((ev) => {
     if (courseId && ev.course_id !== courseId) return false;
     if (query) {
       const hay = `${ev.title} ${ev.course_name} ${ev.category} ${ev.what_i_need} ${ev.description} ${ev.location} ${ev.source_name}`.toLowerCase();
@@ -658,24 +671,265 @@ function applyEventFilters() {
     }
     const isPast = evDate !== null && evDate < today;
 
-    if (mode === "upcoming" && isPast) return false;
+    // In calendar view, show past months too when user browses back, unless category-filtered
+    const hidePast = state.eventViewMode === "list";
+    if (mode === "upcoming" && hidePast && isPast) return false;
     if (mode === "exams") {
-      if (isPast) return false;
+      if (hidePast && isPast) return false;
       const cat = (ev.category || "").toLowerCase();
       if (!cat.includes("prüfung") && !cat.includes("pruefung")) return false;
     }
     if (mode === "submissions") {
-      if (isPast) return false;
+      if (hidePast && isPast) return false;
       const cat = (ev.category || "").toLowerCase();
       if (!cat.includes("abgabe")) return false;
     }
     if (mode === "other") {
-      if (isPast) return false;
+      if (hidePast && isPast) return false;
       const cat = (ev.category || "").toLowerCase();
       if (cat.includes("prüfung") || cat.includes("pruefung") || cat.includes("abgabe")) return false;
     }
     return true;
   });
+}
+
+function renderEventCardHtml(ev, dayNum, monthShort, weekday, isPast) {
+  const catCls = categoryClass(ev.category);
+  const icon = categoryIcon(ev.category);
+  const sourceHtml = ev.source_url
+    ? `<a href="${escapeHtml(ev.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.source_name || "Moodle öffnen")} ↗</a>`
+    : escapeHtml(ev.source_name || "Moodle");
+
+  return `
+    <article class="event-card ${isPast ? "is-past" : ""}">
+      <div class="event-date-tile ${catCls}">
+        <span class="event-day">${escapeHtml(dayNum)}</span>
+        <span class="event-month">${escapeHtml(monthShort)}</span>
+        ${weekday ? `<span class="event-weekday">${escapeHtml(weekday)}</span>` : ""}
+      </div>
+      <div class="event-body">
+        <div class="event-top">
+          <div class="event-title">${escapeHtml(ev.title)}</div>
+          <span class="tag">${icon} ${escapeHtml(ev.category)}</span>
+        </div>
+        <div class="event-meta">
+          <span>📚 <strong>${escapeHtml(ev.course_name)}</strong></span>
+          <span>📅 ${escapeHtml(ev.date_label)}</span>
+          ${ev.time_label ? `<span>⏰ ${escapeHtml(ev.time_label)}</span>` : ""}
+          ${ev.location ? `<span>📍 ${escapeHtml(ev.location)}</span>` : ""}
+        </div>
+        ${ev.description ? `<p class="event-desc">${escapeHtml(ev.description)}</p>` : ""}
+        <div class="event-need-box">
+          <strong>🎒 Was ich dafür brauche:</strong> ${escapeHtml(ev.what_i_need || "Keine besonderen Unterlagen angegeben.")}
+        </div>
+        <div class="event-source">📎 Quelle: ${sourceHtml}</div>
+      </div>
+    </article>`;
+}
+
+function renderCalendarView(filteredEvents) {
+  const shell = $("calendarViewContainer");
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+
+  // Index events by YYYY-MM-DD and count per YYYY-MM for quick-jump month chips
+  const byDate = new Map();
+  const monthCounts = new Map();
+  for (const ev of filteredEvents) {
+    if (!ev.date_iso || ev.date_iso.length < 10) continue;
+    const key = ev.date_iso.slice(0, 10);
+    if (!byDate.has(key)) byDate.set(key, []);
+    byDate.get(key).push(ev);
+
+    const ym = key.slice(0, 7);
+    monthCounts.set(ym, (monthCounts.get(ym) || 0) + 1);
+  }
+
+  const year = state.calYear;
+  const month = state.calMonth;
+  const firstOfMonth = new Date(year, month, 1);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  // Monday = 0 ... Sunday = 6
+  const startOffset = (firstOfMonth.getDay() + 6) % 7;
+
+  // Quick-jump chips for months containing events
+  const sortedMonths = Array.from(monthCounts.keys()).sort();
+  const quickChipsHtml = sortedMonths
+    .map((ym) => {
+      const [yStr, mStr] = ym.split("-");
+      const yNum = parseInt(yStr, 10);
+      const mIdx = parseInt(mStr, 10) - 1;
+      const isCur = yNum === year && mIdx === month;
+      return `<button type="button" class="chip ${isCur ? "active" : ""}" onclick="jumpCalendarMonth(${yNum}, ${mIdx})">${MONTHS_SHORT_DE[mIdx]} ${yNum} (${monthCounts.get(ym)})</button>`;
+    })
+    .join("");
+
+  // Build 35 or 42 cells for the month grid
+  const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+  let cellsHtml = "";
+  for (let idx = 0; idx < totalCells; idx++) {
+    const dayOffset = idx - startOffset + 1;
+    const cellDate = new Date(year, month, dayOffset);
+    const cYear = cellDate.getFullYear();
+    const cMonth = cellDate.getMonth();
+    const cDay = cellDate.getDate();
+    const iso = `${cYear}-${String(cMonth + 1).padStart(2, "0")}-${String(cDay).padStart(2, "0")}`;
+    const isOther = cMonth !== month;
+    const isToday = iso === todayIso;
+    const isSelected = iso === state.calSelectedDate;
+    const dayEvents = byDate.get(iso) || [];
+
+    const pillsHtml = dayEvents
+      .slice(0, 3)
+      .map(
+        (ev) =>
+          `<div class="cal-pill ${categoryClass(ev.category)}" title="${escapeHtml(ev.title)} (${escapeHtml(ev.course_name)})">${categoryIcon(ev.category)} ${escapeHtml(ev.course_name)}</div>`
+      )
+      .join("") + (dayEvents.length > 3 ? `<div class="cal-pill">+${dayEvents.length - 3} weitere</div>` : "");
+
+    const dotsHtml = dayEvents
+      .slice(0, 5)
+      .map((ev) => `<span class="cal-dot ${categoryClass(ev.category)}"></span>`)
+      .join("");
+
+    cellsHtml += `
+      <button type="button" class="cal-cell ${isOther ? "is-other-month" : ""} ${isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}" onclick="selectCalendarDate('${iso}')">
+        <span class="cal-day-num">
+          <span>${cDay}</span>
+          ${isToday ? '<span class="cal-today-dot">Heute</span>' : ""}
+        </span>
+        ${dayEvents.length ? `<div class="cal-pills">${pillsHtml}</div><div class="cal-dots">${dotsHtml}</div>` : ""}
+      </button>`;
+  }
+
+  // Detail panel below calendar: selected day OR all events of the currently displayed month
+  let detailTitle = `📅 Alle Termine im ${MONTHS_FULL_DE[month]} ${year}`;
+  let detailEvents = [];
+  if (state.calSelectedDate) {
+    const selD = new Date(`${state.calSelectedDate}T00:00:00`);
+    detailTitle = `📅 ${WEEKDAYS_SHORT_DE[selD.getDay()]}, ${selD.toLocaleDateString("de-AT", { day: "2-digit", month: "long", year: "numeric" })}`;
+    detailEvents = byDate.get(state.calSelectedDate) || [];
+  } else {
+    const ymPrefix = `${year}-${String(month + 1).padStart(2, "0")}`;
+    detailEvents = filteredEvents.filter((ev) => (ev.date_iso || "").startsWith(ymPrefix));
+  }
+
+  let detailCardsHtml = "";
+  if (detailEvents.length) {
+    detailCardsHtml = `<div class="events-month-group">` + detailEvents
+      .map((ev) => {
+        const d = new Date(ev.date_iso.length === 10 ? `${ev.date_iso}T00:00:00` : ev.date_iso);
+        const dayNum = String(d.getDate()).padStart(2, "0");
+        const mShort = MONTHS_SHORT_DE[d.getMonth()];
+        const wd = WEEKDAYS_SHORT_DE[d.getDay()];
+        return renderEventCardHtml(ev, dayNum, mShort, wd, d < today);
+      })
+      .join("") + `</div>`;
+  } else {
+    detailCardsHtml = `<p class="meta-text">${
+      state.calSelectedDate
+        ? "An diesem Tag stehen keine Prüfungen, Abgaben oder Sondertermine an."
+        : `Im ${MONTHS_FULL_DE[month]} ${year} stehen keine Einträge für diesen Filter an.`
+    }</p>`;
+  }
+
+  shell.innerHTML = `
+    <div class="calendar-card">
+      <div class="calendar-header">
+        <div class="calendar-nav">
+          <button type="button" class="btn btn-sm btn-secondary" onclick="shiftCalendarMonth(-1)" aria-label="Vorheriger Monat">◀</button>
+          <h3 class="calendar-month-title">${MONTHS_FULL_DE[month]} ${year}</h3>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="shiftCalendarMonth(1)" aria-label="Nächster Monat">▶</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="jumpCalendarToday()">Heute</button>
+        </div>
+        <div class="calendar-quick-months">${quickChipsHtml}</div>
+      </div>
+
+      <div class="calendar-weekdays">
+        <div class="calendar-weekday">Mo</div>
+        <div class="calendar-weekday">Di</div>
+        <div class="calendar-weekday">Mi</div>
+        <div class="calendar-weekday">Do</div>
+        <div class="calendar-weekday">Fr</div>
+        <div class="calendar-weekday">Sa</div>
+        <div class="calendar-weekday">So</div>
+      </div>
+
+      <div class="calendar-grid">${cellsHtml}</div>
+
+      <div class="calendar-legend">
+        <span class="legend-item"><span class="cal-dot cat-pruefung"></span> Prüfung</span>
+        <span class="legend-item"><span class="cal-dot cat-abgabe"></span> Abgabe</span>
+        <span class="legend-item"><span class="cal-dot cat-praesentation"></span> Präsentation</span>
+        <span class="legend-item"><span class="cal-dot cat-hospitation"></span> Anmeldung / Hospitation</span>
+        <span class="legend-item"><span class="cal-dot"></span> Sondertermin</span>
+      </div>
+    </div>
+
+    <div class="calendar-day-detail">
+      <div class="card-header">
+        <h3>${detailTitle}</h3>
+        ${
+          state.calSelectedDate
+            ? `<button type="button" class="btn btn-sm btn-secondary" onclick="selectCalendarDate(null)">Ganzen Monat zeigen</button>`
+            : ""
+        }
+      </div>
+      ${detailCardsHtml}
+    </div>`;
+}
+
+function shiftCalendarMonth(delta) {
+  const d = new Date(state.calYear, state.calMonth + delta, 1);
+  state.calYear = d.getFullYear();
+  state.calMonth = d.getMonth();
+  state.calSelectedDate = null;
+  applyEventFilters();
+}
+
+function jumpCalendarMonth(year, month) {
+  state.calYear = year;
+  state.calMonth = month;
+  state.calSelectedDate = null;
+  applyEventFilters();
+}
+
+function jumpCalendarToday() {
+  const now = new Date();
+  state.calYear = now.getFullYear();
+  state.calMonth = now.getMonth();
+  state.calSelectedDate = null;
+  applyEventFilters();
+}
+
+function selectCalendarDate(iso) {
+  state.calSelectedDate = state.calSelectedDate === iso ? null : iso;
+  applyEventFilters();
+}
+
+function applyEventFilters() {
+  const container = $("eventsContainer");
+  const calContainer = $("calendarViewContainer");
+  if (!state.dashboard) return;
+
+  // Sync switcher active states
+  document.querySelectorAll("#eventViewSwitch .view-switch-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === state.eventViewMode);
+  });
+  container.classList.toggle("hidden", state.eventViewMode !== "list");
+  calContainer.classList.toggle("hidden", state.eventViewMode !== "calendar");
+
+  const events = state.dashboard.events || [];
+  const filtered = getUnifiedFilteredEvents();
+
+  if (state.eventViewMode === "calendar") {
+    renderCalendarView(filtered);
+    return;
+  }
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
 
   if (!filtered.length) {
     if (!events.length) {
@@ -728,37 +982,7 @@ function applyEventFilters() {
     html += `<div class="events-month-group">`;
     html += `<div class="events-month-heading">${escapeHtml(monthTitle)} (${entries.length})</div>`;
     for (const { ev, dayNum, monthShort, weekday, isPast } of entries) {
-      const catCls = categoryClass(ev.category);
-      const icon = categoryIcon(ev.category);
-      const sourceHtml = ev.source_url
-        ? `<a href="${escapeHtml(ev.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.source_name || "Moodle öffnen")} ↗</a>`
-        : escapeHtml(ev.source_name || "Moodle");
-
-      html += `
-        <article class="event-card ${isPast ? "is-past" : ""}">
-          <div class="event-date-tile ${catCls}">
-            <span class="event-day">${escapeHtml(dayNum)}</span>
-            <span class="event-month">${escapeHtml(monthShort)}</span>
-            ${weekday ? `<span class="event-weekday">${escapeHtml(weekday)}</span>` : ""}
-          </div>
-          <div class="event-body">
-            <div class="event-top">
-              <div class="event-title">${escapeHtml(ev.title)}</div>
-              <span class="tag">${icon} ${escapeHtml(ev.category)}</span>
-            </div>
-            <div class="event-meta">
-              <span>📚 <strong>${escapeHtml(ev.course_name)}</strong></span>
-              <span>📅 ${escapeHtml(ev.date_label)}</span>
-              ${ev.time_label ? `<span>⏰ ${escapeHtml(ev.time_label)}</span>` : ""}
-              ${ev.location ? `<span>📍 ${escapeHtml(ev.location)}</span>` : ""}
-            </div>
-            ${ev.description ? `<p class="event-desc">${escapeHtml(ev.description)}</p>` : ""}
-            <div class="event-need-box">
-              <strong>🎒 Was ich dafür brauche:</strong> ${escapeHtml(ev.what_i_need || "Keine besonderen Unterlagen angegeben.")}
-            </div>
-            <div class="event-source">📎 Quelle: ${sourceHtml}</div>
-          </div>
-        </article>`;
+      html += renderEventCardHtml(ev, dayNum, monthShort, weekday, isPast);
     }
     html += `</div>`;
   }
@@ -1186,6 +1410,9 @@ function bindEvents() {
     });
   });
 
+  document.querySelectorAll("#eventViewSwitch .view-switch-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setEventViewMode(btn.dataset.view));
+  });
   $("eventSearch").addEventListener("input", applyEventFilters);
   $("eventCourseFilter").addEventListener("change", applyEventFilters);
   document.querySelectorAll("#eventFilterChips .chip").forEach((chip) => {
@@ -1218,6 +1445,10 @@ window.triggerLogin = triggerLogin;
 window.switchTab = switchTab;
 window.toggleTaskDetails = toggleTaskDetails;
 window.loadTaskSummary = loadTaskSummary;
+window.shiftCalendarMonth = shiftCalendarMonth;
+window.jumpCalendarMonth = jumpCalendarMonth;
+window.jumpCalendarToday = jumpCalendarToday;
+window.selectCalendarDate = selectCalendarDate;
 
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
