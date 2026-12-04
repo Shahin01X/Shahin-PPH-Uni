@@ -62,6 +62,8 @@ jobs:
         env:
           MOODLE_USERNAME: ${{ secrets.MOODLE_USERNAME }}
           MOODLE_PASSWORD: ${{ secrets.MOODLE_PASSWORD }}
+          PHONLINE_USERNAME: ${{ secrets.PHONLINE_USERNAME }}
+          PHONLINE_PASSWORD: ${{ secrets.PHONLINE_PASSWORD }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           APP_PASSCODE: ${{ secrets.APP_PASSCODE }}
           SMTP_USER: ${{ secrets.SMTP_USER }}

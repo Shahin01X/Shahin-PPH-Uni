@@ -17,7 +17,7 @@ from src.config import load_settings
 from src.event_analyzer import run_deep_event_scan
 from src.logger import setup_logging
 from src.moodle_scraper import MoodleScraper, SessionExpiredError
-from src.service import run_briefing_pipeline, send_test_email_action
+from src.service import run_briefing_pipeline, run_phonline_exam_sync, send_test_email_action
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -222,6 +222,11 @@ def main(argv: list[str] | None = None) -> int:
                 run_deep_event_scan(settings=settings, force=args.force_events)
             except Exception as ev_exc:
                 logger.warning("Inkrementeller Termin-Scan im Cloud-Lauf übersprungen: %s", ev_exc)
+            if settings.has_phonline_credentials:
+                try:
+                    run_phonline_exam_sync(settings=settings)
+                except Exception as ph_exc:
+                    logger.warning("PH-Online Prüfungs-Sync im Cloud-Lauf übersprungen: %s", ph_exc)
             out_dir = export_cloud_pwa(
                 settings=settings,
                 passcode=passcode,

@@ -63,6 +63,37 @@ class EventScanRequest(BaseModel):
     force: bool = False
 
 
+class PHOnlineLoginRequest(BaseModel):
+    username: str
+    password: str
+    remember: bool = True
+    sync_cloud: bool = True
+
+
+def _sync_github_phonline_secrets(username: str, password: str) -> bool:
+    """Best-effort sync of PHONLINE_USERNAME / PHONLINE_PASSWORD as encrypted GitHub Secrets."""
+    gh_exe = _find_gh_exe()
+    if not gh_exe:
+        return False
+    repo = os.getenv("GITHUB_REPO", "Shahin01X/Shahin-PPH-Uni").strip()
+    try:
+        for name, val in (("PHONLINE_USERNAME", username), ("PHONLINE_PASSWORD", password)):
+            proc = subprocess.run(
+                [gh_exe, "secret", "set", name, "--repo", repo],
+                input=val.encode("utf-8"),
+                capture_output=True,
+                timeout=12,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return False
+        logger.info("PH-Online Zugangsdaten als verschlüsselte GitHub Secrets synchronisiert.")
+        return True
+    except Exception as exc:
+        logger.debug("PH-Online GitHub Secret Sync übersprungen: %s", exc)
+        return False
+
+
 def _find_gh_exe() -> str | None:
     found = shutil.which("gh")
     if found:
@@ -188,6 +219,7 @@ def create_app() -> FastAPI:
                 "email_enabled": settings.email_enabled,
                 "has_saved_profile": settings.has_saved_profile,
                 "has_saved_credentials": settings.has_saved_credentials,
+                "has_phonline_credentials": settings.has_phonline_credentials,
                 "session_expired": session_expired,
                 "course_filter": settings.moodle_course_filter,
                 "gemini_model": settings.gemini_model,
@@ -285,6 +317,45 @@ def create_app() -> FastAPI:
                 detail="Bitte trage zuerst deinen GEMINI_API_KEY im Tab „Einstellungen“ ein.",
             )
         started, state = jobs.trigger_deep_event_scan(force=req.force)
+        if not started:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Es läuft bereits eine Aktion ({state.get('action')}). Bitte kurz warten.",
+            )
+        return JSONResponse(state)
+
+    @app.post("/api/actions/phonline-login")
+    def action_phonline_login(req: PHOnlineLoginRequest) -> JSONResponse:
+        username = req.username.strip()
+        password = req.password
+        if not username or not password:
+            raise HTTPException(
+                status_code=400,
+                detail="Bitte PH-Online Benutzername und Kennwort eingeben.",
+            )
+        cb = _sync_github_phonline_secrets if req.sync_cloud else None
+        started, state = jobs.trigger_phonline_login_and_sync(
+            username=username,
+            password=password,
+            remember=req.remember,
+            on_success_cb=cb,
+        )
+        if not started:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Es läuft bereits eine Aktion ({state.get('action')}). Bitte kurz warten.",
+            )
+        return JSONResponse(state)
+
+    @app.post("/api/actions/phonline-sync")
+    def action_phonline_sync() -> JSONResponse:
+        settings = load_settings(reload_env=True)
+        if not settings.has_phonline_credentials:
+            raise HTTPException(
+                status_code=400,
+                detail="Bitte verbinde zuerst dein PH-Online-Konto über „🎓 PH-Online Login“.",
+            )
+        started, state = jobs.trigger_phonline_sync()
         if not started:
             raise HTTPException(
                 status_code=409,

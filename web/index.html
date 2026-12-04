@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon.svg" />
   <title>Shahin PPH Uni · Moodle Daily Briefing</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div class="app-shell">
@@ -170,7 +170,13 @@
               <button class="chip" data-filter="all">Alle (inkl. vergangene)</button>
             </div>
           </div>
-          <div class="toolbar-group local-only">
+          <div class="toolbar-group wrap local-only">
+            <button id="btnPhOnlineLogin" class="btn btn-accent btn-sm" title="Verbindet PH-Online, damit nur deine wirklich angemeldeten Prüfungen angezeigt werden">
+              🎓 PH-Online verbinden
+            </button>
+            <button id="btnPhOnlineSync" class="btn btn-secondary btn-sm hidden" title="Prüft erneut deine angemeldeten Prüfungen in PH-Online">
+              🎓 Prüfungen abgleichen
+            </button>
             <button id="btnScanEvents" class="btn btn-primary btn-sm" title="Durchsucht alle Kurse, Ordner, PDFs, Excel-, Word- & PowerPoint-Dateien nach Terminen">
               🔍 Alle Kurse &amp; Dateien analysieren
             </button>
@@ -373,6 +379,36 @@
     </div>
   </div>
 
+  <!-- PH-Online Login Modal -->
+  <div id="phOnlineModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="phOnlineModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="phOnlineModalTitle">🎓 PH-Online verbinden (PPH Augustinum)</h2>
+        <button type="button" id="btnClosePhOnlineModal" class="btn btn-icon" aria-label="Schließen">✕</button>
+      </div>
+      <p class="modal-desc">
+        Melde dich einmalig mit deinem <strong>PH-Online</strong>-Konto an. Das Tool prüft deine verbindlich <strong>angemeldeten Prüfungen</strong> und entfernt alle unverbindlichen Mehrfach-Prüfungstermine.
+      </p>
+      <form id="phOnlineLoginForm">
+        <div class="form-field">
+          <label for="inputPhUser">PH-Online Benutzername</label>
+          <input id="inputPhUser" type="text" class="text-input full" placeholder="Dein PH-Online Benutzername" required autocomplete="username" />
+        </div>
+        <div class="form-field">
+          <label for="inputPhPass">PH-Online Kennwort</label>
+          <input id="inputPhPass" type="password" class="text-input full" placeholder="Dein PH-Online Kennwort" required autocomplete="current-password" />
+        </div>
+        <label class="checkbox-row">
+          <input id="inputPhRemember" type="checkbox" checked />
+          <span>Windows-verschlüsselt merken (DPAPI) &amp; verschlüsselt für die Cloud-Handy-App synchronisieren</span>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-accent full-width">🎓 Verbinden &amp; angemeldete Prüfungen prüfen</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Cloud Lock Screen Modal (nur im verschlüsselten Handy-Cloud-Modus aktiv) -->
   <div id="cloudLockOverlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cloudLockTitle">
     <div class="modal-card">
@@ -423,6 +459,6 @@
     </button>
   </nav>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

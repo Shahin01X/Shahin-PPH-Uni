@@ -497,6 +497,8 @@ function renderJobBanner(job) {
   $("btnScanEmail").disabled = running;
   if ($("btnScanEvents")) $("btnScanEvents").disabled = running;
   if ($("btnForceEvents")) $("btnForceEvents").disabled = running;
+  if ($("btnPhOnlineLogin")) $("btnPhOnlineLogin").disabled = running;
+  if ($("btnPhOnlineSync")) $("btnPhOnlineSync").disabled = running;
 
   if (!job || job.status === "idle") {
     // Also surface session_expired if last scheduled run expired
@@ -523,6 +525,8 @@ function renderJobBanner(job) {
     title.textContent =
       job.action === "login"
         ? "Moodle-Login aktiv"
+        : job.action === "phonline"
+        ? "PH-Online Prüfungen werden geprüft…"
         : job.action === "scan_events"
         ? "Tiefenanalyse aller Kurse & Dateien läuft…"
         : "Moodle-Scan läuft…";
@@ -602,13 +606,28 @@ function renderEvents(events, courses, meta) {
   sel.value = prev;
 
   const metaBar = $("eventsMetaBar");
-  if (meta && meta.last_deep_scan_at) {
-    metaBar.textContent =
-      `📊 ${meta.total_events_count || events.length} Termine aus ${meta.analyzed_sources_count || 0} ` +
-      `analysierten Dokumenten & Seiten · Stand: ${formatDateTime(meta.last_deep_scan_at)}`;
-  } else {
-    metaBar.textContent = "Noch keine Dokument-Tiefenanalyse durchgeführt.";
+  const phConnected = Boolean(state.dashboard?.status?.has_phonline_credentials);
+  if ($("btnPhOnlineSync") && !IS_CLOUD_MODE) {
+    $("btnPhOnlineSync").classList.toggle("hidden", !phConnected);
   }
+  if ($("btnPhOnlineLogin") && !IS_CLOUD_MODE) {
+    $("btnPhOnlineLogin").textContent = phConnected ? "🎓 PH-Online neu verbinden" : "🎓 PH-Online verbinden";
+  }
+
+  const parts = [];
+  if (meta && meta.last_deep_scan_at) {
+    parts.push(
+      `📊 ${meta.total_events_count || events.length} Termine aus ${meta.analyzed_sources_count || 0} Dokumenten & Seiten`
+    );
+  }
+  if (meta && meta.phonline_last_sync) {
+    parts.push(
+      `🎓 PH-Online aktiv: ${meta.phonline_exam_count || 0} angemeldete Prüfung(en) (Stand: ${formatDateTime(meta.phonline_last_sync)})`
+    );
+  } else {
+    parts.push("🎓 PH-Online noch nicht verbunden (zeigt aktuell alle möglichen Prüfungstermine aus Moodle)");
+  }
+  metaBar.textContent = parts.join(" · ");
 
   applyEventFilters();
 }
@@ -753,6 +772,46 @@ async function triggerDeepEventScan(force = false) {
       method: "POST",
       body: JSON.stringify({ force }),
     });
+    renderJobBanner(job);
+    startJobPolling();
+  } catch (err) {
+    renderJobBanner({ status: "error", message: err.message });
+  }
+}
+
+function openPhOnlineModal() {
+  $("inputPhPass").value = "";
+  $("phOnlineModal").classList.remove("hidden");
+  setTimeout(() => $("inputPhUser").focus(), 50);
+}
+
+function closePhOnlineModal() {
+  $("inputPhPass").value = "";
+  $("phOnlineModal").classList.add("hidden");
+}
+
+async function submitPhOnlineLogin(event) {
+  event.preventDefault();
+  const username = $("inputPhUser").value.trim();
+  const password = $("inputPhPass").value;
+  const remember = $("inputPhRemember").checked;
+  if (!username || !password) return;
+  closePhOnlineModal();
+  try {
+    const job = await apiFetch("/api/actions/phonline-login", {
+      method: "POST",
+      body: JSON.stringify({ username, password, remember, sync_cloud: remember }),
+    });
+    renderJobBanner(job);
+    startJobPolling();
+  } catch (err) {
+    renderJobBanner({ status: "error", message: err.message });
+  }
+}
+
+async function triggerPhOnlineSync() {
+  try {
+    const job = await apiFetch("/api/actions/phonline-sync", { method: "POST" });
     renderJobBanner(job);
     startJobPolling();
   } catch (err) {
@@ -1139,6 +1198,15 @@ function bindEvents() {
   });
   if ($("btnScanEvents")) $("btnScanEvents").addEventListener("click", () => triggerDeepEventScan(false));
   if ($("btnForceEvents")) $("btnForceEvents").addEventListener("click", () => triggerDeepEventScan(true));
+  if ($("btnPhOnlineLogin")) $("btnPhOnlineLogin").addEventListener("click", openPhOnlineModal);
+  if ($("btnPhOnlineSync")) $("btnPhOnlineSync").addEventListener("click", triggerPhOnlineSync);
+  if ($("btnClosePhOnlineModal")) $("btnClosePhOnlineModal").addEventListener("click", closePhOnlineModal);
+  if ($("phOnlineModal")) {
+    $("phOnlineModal").addEventListener("click", (e) => {
+      if (e.target === $("phOnlineModal")) closePhOnlineModal();
+    });
+  }
+  if ($("phOnlineLoginForm")) $("phOnlineLoginForm").addEventListener("submit", submitPhOnlineLogin);
 
   $("settingsForm").addEventListener("submit", saveSettings);
   $("btnToggleEmail").addEventListener("click", toggleEmailEnabled);

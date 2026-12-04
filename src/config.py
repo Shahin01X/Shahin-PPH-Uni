@@ -89,6 +89,20 @@ class Settings:
     def has_saved_credentials(self) -> bool:
         return self.vault_path.exists()
 
+    @property
+    def phonline_profile_dir(self) -> Path:
+        return self.base_dir / ".playwright_profile_phonline"
+
+    @property
+    def phonline_vault_path(self) -> Path:
+        return self.phonline_profile_dir / "phonline_vault.dpapi"
+
+    @property
+    def has_phonline_credentials(self) -> bool:
+        return self.phonline_vault_path.exists() or bool(
+            os.getenv("PHONLINE_USERNAME") and os.getenv("PHONLINE_PASSWORD")
+        )
+
     def ensure_directories(self) -> None:
         """Create required runtime directories if they do not exist."""
         for directory in (self.profile_dir, self.data_dir, self.log_dir, self.output_dir):

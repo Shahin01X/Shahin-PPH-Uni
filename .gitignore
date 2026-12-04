@@ -8,8 +8,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Persistentes Browser-Profil (enthaelt SSO-Cookies!)
+# Persistentes Browser-Profil (enthaelt SSO-Cookies & DPAPI-Vault!)
 .playwright_profile/
+.playwright_profile_phonline/
 
 # Laufzeitdaten, Datenbank, Logs, Vorschauen & Cloud-Build
 data/

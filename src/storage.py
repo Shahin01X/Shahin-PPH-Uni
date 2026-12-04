@@ -189,6 +189,11 @@ class StateStore:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS kv_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_items_type ON items(item_type);
                 CREATE INDEX IF NOT EXISTS idx_briefings_created ON briefings(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_events_date ON course_events(date_iso ASC);
@@ -696,6 +701,18 @@ class StateStore:
                 ).fetchall()
             return {str(r["source_key"]): str(r["content_hash"]) for r in rows}
 
+    def set_kv(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_state (key, value) VALUES (?, ?)",
+                (key, value),
+            )
+
+    def get_kv(self, key: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM kv_state WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else None
+
     def replace_course_events(
         self,
         course_id: str,
@@ -704,9 +721,17 @@ class StateStore:
         updated_at: str,
     ) -> None:
         """Atomically update extracted events and analyzed document hashes for one course."""
+        phonline_active = bool(self.get_kv("phonline_last_sync"))
         with self._connect() as conn:
-            conn.execute("DELETE FROM course_events WHERE course_id = ?", (course_id,))
+            # Never delete PH-Online-verified exams during a Moodle course rescan
+            conn.execute(
+                "DELETE FROM course_events WHERE course_id = ? AND event_key NOT LIKE 'ev:ph:%'",
+                (course_id,),
+            )
             for ev in events:
+                # If PH-Online is authoritative for exams, don't re-insert unverified Moodle exam slots
+                if phonline_active and (ev.get("category") or "").strip().lower() in {"prüfung", "pruefung"}:
+                    continue
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO course_events (
@@ -758,6 +783,83 @@ class StateStore:
                     ),
                 )
 
+    def sync_phonline_exams(
+        self, registered_exams: list[dict[str, Any]], synced_at: str
+    ) -> int:
+        """Replace all exam entries with ONLY the exams actively registered in PH-Online."""
+        with self._connect() as conn:
+            # Preserve any useful Moodle study/material hints by matching course name
+            moodle_hints: dict[str, str] = {}
+            for row in conn.execute(
+                "SELECT course_name, what_i_need FROM course_events WHERE LOWER(category) IN ('prüfung', 'pruefung') AND event_key NOT LIKE 'ev:ph:%'"
+            ).fetchall():
+                cname = (row["course_name"] or "").strip().lower()
+                hint = (row["what_i_need"] or "").strip()
+                if cname and hint and "keine besonderen" not in hint.lower():
+                    moodle_hints[cname] = hint
+
+            # Map course names to Moodle course_id where possible so course filter matches seamlessly
+            course_map = {
+                (r["name"] or "").strip().lower(): (str(r["course_id"]), str(r["name"]))
+                for r in conn.execute("SELECT course_id, name FROM courses").fetchall()
+            }
+
+            # Remove ALL previous exam rows (both unverified Moodle exam dates and old PH-Online syncs)
+            conn.execute(
+                "DELETE FROM course_events WHERE LOWER(category) IN ('prüfung', 'pruefung') OR event_key LIKE 'ev:ph:%'"
+            )
+
+            for ex in registered_exams:
+                cname_low = (ex.get("course_name") or "").strip().lower()
+                matched_cid = "phonline"
+                matched_cname = ex.get("course_name") or "Prüfung"
+                for m_low, (cid, m_name) in course_map.items():
+                    if cname_low and (cname_low in m_low or m_low in cname_low):
+                        matched_cid = cid
+                        matched_cname = m_name
+                        break
+
+                what_need = ex.get("what_i_need") or "✅ In PH-Online verbindlich angemeldet."
+                extra_hint = moodle_hints.get(matched_cname.lower()) or moodle_hints.get(cname_low)
+                if extra_hint and extra_hint not in what_need:
+                    what_need = f"{what_need} · Moodle-Hinweis: {extra_hint}"
+
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO course_events (
+                        event_key, course_id, course_name, title, category,
+                        date_iso, date_label, time_label, location,
+                        what_i_need, description, source_name, source_url, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, 'Prüfung', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ex["event_key"],
+                        matched_cid,
+                        matched_cname,
+                        ex["title"],
+                        ex.get("date_iso"),
+                        ex["date_label"],
+                        ex.get("time_label", ""),
+                        ex.get("location", ""),
+                        what_need,
+                        ex.get("description", ""),
+                        ex.get("source_name", "PH-Online (Angemeldete Prüfung)"),
+                        ex.get("source_url", "https://www.ph-online.ac.at/pph-augustinum/"),
+                        synced_at,
+                    ),
+                )
+
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_state (key, value) VALUES ('phonline_last_sync', ?)",
+                (synced_at,),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_state (key, value) VALUES ('phonline_exam_count', ?)",
+                (str(len(registered_exams)),),
+            )
+        return len(registered_exams)
+
     def get_events(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -784,6 +886,8 @@ class StateStore:
                 "analyzed_sources_count": int(src_row["cnt"] or 0) if src_row else 0,
                 "last_deep_scan_at": str(src_row["last_at"]) if (src_row and src_row["last_at"]) else None,
                 "total_events_count": int(ev_row["cnt"] or 0) if ev_row else 0,
+                "phonline_last_sync": self.get_kv("phonline_last_sync"),
+                "phonline_exam_count": int(self.get_kv("phonline_exam_count") or 0),
             }
 
     def get_task_by_key(self, task_key: str) -> dict[str, Any] | None:

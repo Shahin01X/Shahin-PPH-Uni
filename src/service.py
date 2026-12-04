@@ -15,6 +15,7 @@ from src.config import Settings, load_settings
 from src.event_analyzer import run_deep_event_scan
 from src.mailer import send_briefing_email
 from src.moodle_scraper import MoodleScraper, SessionExpiredError
+from src.phonline_scraper import PHOnlineScraper
 from src.storage import StateStore
 
 logger = logging.getLogger("moodle_briefing.service")
@@ -146,6 +147,27 @@ def run_briefing_pipeline(
         email_sent=email_sent,
         stats=stats,
     )
+
+
+def run_phonline_exam_sync(
+    settings: Settings,
+    progress_cb: Callable[[str], None] | None = None,
+) -> int:
+    """Fetch only actively registered exams from PH-Online and replace exam entries in SQLite."""
+    def notify(msg: str) -> None:
+        logger.info(msg)
+        if progress_cb:
+            progress_cb(msg)
+
+    now = datetime.now(settings.tz)
+    notify("Melde mich bei PH-Online an und prüfe deine angemeldeten Prüfungen...")
+    exams = PHOnlineScraper(settings).fetch_registered_exams()
+    store = StateStore(settings.db_path)
+    count = store.sync_phonline_exams(exams, synced_at=now.isoformat())
+    notify(
+        f"PH-Online geprüft! {count} angemeldete Prüfung(en) übernommen (alle unangemeldeten Termine entfernt)."
+    )
+    return count
 
 
 def send_test_email_action(settings: Settings) -> None:
@@ -333,3 +355,46 @@ class JobManager:
             "Starte Tiefen-Scan aller Kurse, PDFs, Excel-, Word- und PowerPoint-Dateien...",
             _run,
         )
+
+    def trigger_phonline_login_and_sync(
+        self,
+        username: str,
+        password: str,
+        remember: bool = True,
+        on_success_cb: Callable[[str, str], None] | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        def _run(progress: Callable[[str], None]) -> str:
+            settings = load_settings(reload_env=True)
+            progress("Prüfe PH-Online Zugangsdaten (PPH Augustinum)...")
+            ok, msg = PHOnlineScraper(settings).login_and_save(
+                username, password, remember=remember
+            )
+            if not ok:
+                raise RuntimeError(msg)
+            if on_success_cb and remember:
+                try:
+                    on_success_cb(username, password)
+                except Exception as exc:
+                    logger.debug("PH-Online Cloud-Sync Hinweis: %s", exc)
+            count = run_phonline_exam_sync(settings=settings, progress_cb=progress)
+            if count == 0:
+                return (
+                    "PH-Online verbunden! Du bist aktuell zu 0 Prüfungen angemeldet – "
+                    "alle unverbindlichen Mehrfachtermine wurden entfernt."
+                )
+            return (
+                f"PH-Online verbunden! {count} angemeldete Prüfung(en) wurden übernommen "
+                "(unangemeldete Termine entfernt)."
+            )
+
+        return self.start_job("phonline", "Verbinde mit PH-Online...", _run)
+
+    def trigger_phonline_sync(self) -> tuple[bool, dict[str, Any]]:
+        def _run(progress: Callable[[str], None]) -> str:
+            settings = load_settings(reload_env=True)
+            count = run_phonline_exam_sync(settings=settings, progress_cb=progress)
+            if count == 0:
+                return "PH-Online geprüft: Aktuell 0 angemeldete Prüfungen."
+            return f"PH-Online aktualisiert: {count} angemeldete Prüfung(en) im Kalender."
+
+        return self.start_job("phonline", "Prüfe angemeldete Prüfungen in PH-Online...", _run)
