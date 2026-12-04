@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from src.ai_briefing import BriefingResult, generate_briefing
 from src.config import Settings, load_settings
+from src.event_analyzer import run_deep_event_scan
 from src.mailer import send_briefing_email
 from src.moodle_scraper import MoodleScraper, SessionExpiredError
 from src.storage import StateStore
@@ -317,3 +318,18 @@ class JobManager:
 
         action = "scan_email" if send_email else "scan"
         return self.start_job(action, "Starte Moodle-Scan...", _run)
+
+    def trigger_deep_event_scan(self, force: bool = False) -> tuple[bool, dict[str, Any]]:
+        def _run(progress: Callable[[str], None]) -> str:
+            settings = load_settings(reload_env=True)
+            res = run_deep_event_scan(settings=settings, force=force, progress_cb=progress)
+            return (
+                f"Tiefen-Scan fertig! {res['total_events']} Termine aus "
+                f"{res['docs_scanned']} Quellen ({res['courses']} Kurse) bereit."
+            )
+
+        return self.start_job(
+            "scan_events",
+            "Starte Tiefen-Scan aller Kurse, PDFs, Excel-, Word- und PowerPoint-Dateien...",
+            _run,
+        )

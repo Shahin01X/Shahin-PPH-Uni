@@ -14,6 +14,7 @@ import uvicorn
 
 from src.cloud_export import export_cloud_pwa
 from src.config import load_settings
+from src.event_analyzer import run_deep_event_scan
 from src.logger import setup_logging
 from src.moodle_scraper import MoodleScraper, SessionExpiredError
 from src.service import run_briefing_pipeline, send_test_email_action
@@ -88,6 +89,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-email",
         action="store_true",
         help="Überspringt den E-Mail-Versand (z. B. beim --cloud-run).",
+    )
+    parser.add_argument(
+        "--scan-events",
+        action="store_true",
+        help="Analysiert alle Kurse & Dokumente (Excel, PDF, Word, PPTX) nach Terminen.",
+    )
+    parser.add_argument(
+        "--force-events",
+        action="store_true",
+        help="Erzwingt die komplette Neuanalyse aller Dokumente (ignoriert Cache).",
     )
     return parser.parse_args(argv)
 
@@ -164,6 +175,20 @@ def main(argv: list[str] | None = None) -> int:
             _safe_print(f"❌ Fehler im Login-Modus: {exc}")
             return EXIT_ERROR
 
+    # 3a) Standalone deep event scan (--scan-events)
+    if args.scan_events:
+        try:
+            res = run_deep_event_scan(settings=settings, force=args.force_events)
+            _safe_print(
+                f"✅ Tiefen-Scan fertig: {res['total_events']} Termine aus "
+                f"{res['docs_scanned']} Quellen in {res['courses']} Kursen."
+            )
+            return EXIT_OK
+        except Exception as exc:
+            logger.exception("Tiefen-Scan fehlgeschlagen: %s", exc)
+            _safe_print(f"❌ Tiefen-Scan fehlgeschlagen: {exc}")
+            return EXIT_ERROR
+
     # 3b) Export encrypted Cloud Mobile PWA from current DB (--export-cloud)
     if args.export_cloud:
         passcode = os.getenv("APP_PASSCODE", "").strip()
@@ -193,6 +218,10 @@ def main(argv: list[str] | None = None) -> int:
                 save_state=True,
                 visible=False,
             )
+            try:
+                run_deep_event_scan(settings=settings, force=args.force_events)
+            except Exception as ev_exc:
+                logger.warning("Inkrementeller Termin-Scan im Cloud-Lauf übersprungen: %s", ev_exc)
             out_dir = export_cloud_pwa(
                 settings=settings,
                 passcode=passcode,

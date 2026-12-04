@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon.svg" />
   <title>Shahin PPH Uni · Moodle Daily Briefing</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <div class="app-shell">
@@ -121,6 +121,7 @@
     <!-- Navigation Tabs -->
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="briefing" role="tab" aria-selected="true">☀️ Tages-Briefing</button>
+      <button class="tab" data-tab="events" role="tab" aria-selected="false">📅 Termine</button>
       <button class="tab" data-tab="tasks" role="tab" aria-selected="false">✅ Aufgaben &amp; Fristen</button>
       <button class="tab" data-tab="courses" role="tab" aria-selected="false">📚 Kurse &amp; Neuigkeiten</button>
       <button class="tab local-only" data-tab="settings" role="tab" aria-selected="false">⚙️ Einstellungen</button>
@@ -151,6 +152,34 @@
             <p>Klicke oben auf <strong>„🔑 Moodle Login“</strong>, um dich einmalig einzuloggen, und anschließend auf <strong>„🔄 Jetzt aktualisieren“</strong>.</p>
           </div>
         </div>
+      </section>
+
+      <!-- TAB 1b: TERMINE (Deep-Scanned Course Events) -->
+      <section id="tab-events" class="tab-panel">
+        <div class="panel-toolbar">
+          <div class="toolbar-group wrap">
+            <input id="eventSearch" type="search" class="text-input" placeholder="Termin, Fach oder Unterlagen suchen…" />
+            <select id="eventCourseFilter" class="select-input">
+              <option value="">Alle Fächer</option>
+            </select>
+            <div class="chip-group" id="eventFilterChips">
+              <button class="chip active" data-filter="upcoming">Anstehend</button>
+              <button class="chip" data-filter="important">Prüfungen &amp; Abgaben</button>
+              <button class="chip" data-filter="sessions">Einheiten / LV</button>
+              <button class="chip" data-filter="all">Alle (inkl. vergangene)</button>
+            </div>
+          </div>
+          <div class="toolbar-group local-only">
+            <button id="btnScanEvents" class="btn btn-primary btn-sm" title="Durchsucht alle Kurse, Ordner, PDFs, Excel-, Word- & PowerPoint-Dateien nach Terminen">
+              🔍 Alle Kurse &amp; Dateien analysieren
+            </button>
+            <button id="btnForceEvents" class="btn btn-secondary btn-sm" title="Analysiert wirklich alle Dateien komplett neu (ignoriert Cache)">
+              ↻ Komplett neu
+            </button>
+          </div>
+        </div>
+        <div id="eventsMetaBar" class="meta-text" style="margin-bottom:14px;"></div>
+        <div id="eventsContainer" class="events-timeline"></div>
       </section>
 
       <!-- TAB 2: TASKS -->
@@ -375,6 +404,10 @@
       <span class="mobile-nav-icon">☀️</span>
       <span>Briefing</span>
     </button>
+    <button class="mobile-nav-btn" data-tab="events">
+      <span class="mobile-nav-icon">📅</span>
+      <span>Termine</span>
+    </button>
     <button class="mobile-nav-btn" data-tab="tasks">
       <span class="mobile-nav-icon">✅</span>
       <span>Aufgaben</span>
@@ -387,12 +420,8 @@
       <span class="mobile-nav-icon">⚙️</span>
       <span>Setup</span>
     </button>
-    <button class="mobile-nav-btn local-only" data-tab="logs">
-      <span class="mobile-nav-icon">📜</span>
-      <span>Logs</span>
-    </button>
   </nav>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

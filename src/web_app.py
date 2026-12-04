@@ -59,6 +59,10 @@ class EmailToggleRequest(BaseModel):
     enabled: bool
 
 
+class EventScanRequest(BaseModel):
+    force: bool = False
+
+
 def _find_gh_exe() -> str | None:
     found = shutil.which("gh")
     if found:
@@ -204,6 +208,8 @@ def create_app() -> FastAPI:
             "tasks": data["tasks"],
             "announcements": data["announcements"],
             "materials": data["materials"],
+            "events": data["events"],
+            "events_meta": data["events_meta"],
             "runs": data["runs"],
             "job": jobs.get_state(),
         }
@@ -263,6 +269,22 @@ def create_app() -> FastAPI:
                 detail="Bitte trage zuerst deine Gmail-SMTP-Daten im Tab „Einstellungen“ ein.",
             )
         started, state = jobs.trigger_scan(send_email=req.send_email, visible=req.visible)
+        if not started:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Es läuft bereits eine Aktion ({state.get('action')}). Bitte kurz warten.",
+            )
+        return JSONResponse(state)
+
+    @app.post("/api/actions/scan-events")
+    def action_scan_events(req: EventScanRequest) -> JSONResponse:
+        settings = load_settings(reload_env=True)
+        if not settings.is_ai_configured:
+            raise HTTPException(
+                status_code=400,
+                detail="Bitte trage zuerst deinen GEMINI_API_KEY im Tab „Einstellungen“ ein.",
+            )
+        started, state = jobs.trigger_deep_event_scan(force=req.force)
         if not started:
             raise HTTPException(
                 status_code=409,

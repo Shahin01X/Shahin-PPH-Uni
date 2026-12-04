@@ -9,6 +9,7 @@ const state = {
   emailEnabled: true,
   activeTab: "briefing",
   taskStatusFilter: "open",
+  eventFilter: "upcoming",
   expandedTasks: new Set(),
   loadingSummaries: new Set(),
   pollTimer: null,
@@ -494,6 +495,8 @@ function renderJobBanner(job) {
   $("btnLogin").disabled = running;
   $("btnScan").disabled = running;
   $("btnScanEmail").disabled = running;
+  if ($("btnScanEvents")) $("btnScanEvents").disabled = running;
+  if ($("btnForceEvents")) $("btnForceEvents").disabled = running;
 
   if (!job || job.status === "idle") {
     // Also surface session_expired if last scheduled run expired
@@ -517,7 +520,12 @@ function renderJobBanner(job) {
   if (job.status === "running") {
     spinner.classList.remove("hidden");
     icon.classList.add("hidden");
-    title.textContent = job.action === "login" ? "Moodle-Login aktiv" : "Moodle-Scan läuft…";
+    title.textContent =
+      job.action === "login"
+        ? "Moodle-Login aktiv"
+        : job.action === "scan_events"
+        ? "Tiefenanalyse aller Kurse & Dateien läuft…"
+        : "Moodle-Scan läuft…";
     msg.textContent = job.message || "Bitte warten…";
   } else if (job.status === "done") {
     spinner.classList.add("hidden");
@@ -550,10 +558,203 @@ function applyDashboardData(data) {
     data.briefing_history,
     data.latest_briefing ? data.latest_briefing.id : null
   );
+  renderEvents(data.events || [], data.courses || [], data.events_meta || {});
   renderTasks(data.tasks, data.courses);
   renderCoursesAndNews(data);
   renderRuns(data.runs);
   renderJobBanner(data.job);
+}
+
+const MONTHS_SHORT_DE = ["JÄN", "FEB", "MÄR", "APR", "MAI", "JUN", "JUL", "AUG", "SEP", "OKT", "NOV", "DEZ"];
+const MONTHS_FULL_DE = [
+  "Jänner", "Februar", "März", "April", "Mai", "Juni",
+  "Juli", "August", "September", "Oktober", "November", "Dezember",
+];
+const WEEKDAYS_SHORT_DE = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+
+function categoryClass(cat) {
+  const c = (cat || "").toLowerCase();
+  if (c.includes("prüfung") || c.includes("pruefung")) return "cat-pruefung";
+  if (c.includes("abgabe")) return "cat-abgabe";
+  if (c.includes("präsentation") || c.includes("praesentation")) return "cat-praesentation";
+  if (c.includes("hospitation")) return "cat-hospitation";
+  if (c.includes("einheit")) return "cat-einheit";
+  return "";
+}
+
+function categoryIcon(cat) {
+  const c = (cat || "").toLowerCase();
+  if (c.includes("prüfung") || c.includes("pruefung")) return "🔴";
+  if (c.includes("abgabe")) return "📝";
+  if (c.includes("präsentation") || c.includes("praesentation")) return "🎤";
+  if (c.includes("hospitation")) return "🏫";
+  if (c.includes("einheit")) return "🎓";
+  return "📅";
+}
+
+function renderEvents(events, courses, meta) {
+  const sel = $("eventCourseFilter");
+  const prev = sel.value;
+  sel.innerHTML =
+    `<option value="">Alle Fächer</option>` +
+    (courses || [])
+      .map((c) => `<option value="${escapeHtml(c.course_id)}">${escapeHtml(c.name)}</option>`)
+      .join("");
+  sel.value = prev;
+
+  const metaBar = $("eventsMetaBar");
+  if (meta && meta.last_deep_scan_at) {
+    metaBar.textContent =
+      `📊 ${meta.total_events_count || events.length} Termine aus ${meta.analyzed_sources_count || 0} ` +
+      `analysierten Dokumenten & Seiten · Stand: ${formatDateTime(meta.last_deep_scan_at)}`;
+  } else {
+    metaBar.textContent = "Noch keine Dokument-Tiefenanalyse durchgeführt.";
+  }
+
+  applyEventFilters();
+}
+
+function applyEventFilters() {
+  const container = $("eventsContainer");
+  if (!state.dashboard) return;
+
+  const events = state.dashboard.events || [];
+  const query = $("eventSearch").value.trim().toLowerCase();
+  const courseId = $("eventCourseFilter").value;
+  const mode = state.eventFilter;
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const filtered = events.filter((ev) => {
+    if (courseId && ev.course_id !== courseId) return false;
+    if (query) {
+      const hay = `${ev.title} ${ev.course_name} ${ev.category} ${ev.what_i_need} ${ev.description} ${ev.location} ${ev.source_name}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+
+    let evDate = null;
+    if (ev.date_iso) {
+      const parsed = new Date(ev.date_iso.length === 10 ? `${ev.date_iso}T00:00:00` : ev.date_iso);
+      if (!Number.isNaN(parsed.getTime())) evDate = parsed;
+    }
+    const isPast = evDate !== null && evDate < today;
+
+    if (mode === "upcoming" && isPast) return false;
+    if (mode === "important") {
+      if (isPast) return false;
+      const cat = (ev.category || "").toLowerCase();
+      if (!cat.includes("prüfung") && !cat.includes("abgabe") && !cat.includes("präsentation")) {
+        return false;
+      }
+    }
+    if (mode === "sessions") {
+      const cat = (ev.category || "").toLowerCase();
+      if (!cat.includes("einheit") && !cat.includes("hospitation")) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    if (!events.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">📅</div>
+          <h3>Noch keine Termine aus deinen Kursdokumenten analysiert</h3>
+          <p>${
+            IS_CLOUD_MODE
+              ? "Beim nächsten automatischen Cloud-Lauf werden alle Kursdokumente automatisch analysiert."
+              : "Klicke oben auf <strong>„🔍 Alle Kurse &amp; Dateien analysieren“</strong>, damit alle 18 Kurse (inkl. Excel, PDF, Word, PowerPoint, Ordner &amp; Textseiten) nach Terminen durchsucht werden."
+          }</p>
+        </div>`;
+    } else {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">📅</div>
+          <h3>Keine passenden Termine für diesen Filter</h3>
+          <p>Wähle oben „Alle (inkl. vergangene)“ oder passe deine Suche an.</p>
+        </div>`;
+    }
+    return;
+  }
+
+  // Group chronologically by month ("Dezember 2026", "Jänner 2027", "Ohne genaues Datum")
+  const groups = new Map();
+  for (const ev of filtered) {
+    let groupLabel = "Ohne genaues Datum / Flexibel";
+    let dayNum = "–";
+    let monthShort = "TBD";
+    let weekday = "";
+    let isPast = false;
+
+    if (ev.date_iso) {
+      const d = new Date(ev.date_iso.length === 10 ? `${ev.date_iso}T00:00:00` : ev.date_iso);
+      if (!Number.isNaN(d.getTime())) {
+        groupLabel = `${MONTHS_FULL_DE[d.getMonth()]} ${d.getFullYear()}`;
+        dayNum = String(d.getDate()).padStart(2, "0");
+        monthShort = MONTHS_SHORT_DE[d.getMonth()];
+        weekday = WEEKDAYS_SHORT_DE[d.getDay()];
+        isPast = d < today;
+      }
+    }
+    if (!groups.has(groupLabel)) groups.set(groupLabel, []);
+    groups.get(groupLabel).push({ ev, dayNum, monthShort, weekday, isPast });
+  }
+
+  let html = "";
+  for (const [monthTitle, entries] of groups.entries()) {
+    html += `<div class="events-month-group">`;
+    html += `<div class="events-month-heading">${escapeHtml(monthTitle)} (${entries.length})</div>`;
+    for (const { ev, dayNum, monthShort, weekday, isPast } of entries) {
+      const catCls = categoryClass(ev.category);
+      const icon = categoryIcon(ev.category);
+      const sourceHtml = ev.source_url
+        ? `<a href="${escapeHtml(ev.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.source_name || "Moodle öffnen")} ↗</a>`
+        : escapeHtml(ev.source_name || "Moodle");
+
+      html += `
+        <article class="event-card ${isPast ? "is-past" : ""}">
+          <div class="event-date-tile ${catCls}">
+            <span class="event-day">${escapeHtml(dayNum)}</span>
+            <span class="event-month">${escapeHtml(monthShort)}</span>
+            ${weekday ? `<span class="event-weekday">${escapeHtml(weekday)}</span>` : ""}
+          </div>
+          <div class="event-body">
+            <div class="event-top">
+              <div class="event-title">${escapeHtml(ev.title)}</div>
+              <span class="tag">${icon} ${escapeHtml(ev.category)}</span>
+            </div>
+            <div class="event-meta">
+              <span>📚 <strong>${escapeHtml(ev.course_name)}</strong></span>
+              <span>📅 ${escapeHtml(ev.date_label)}</span>
+              ${ev.time_label ? `<span>⏰ ${escapeHtml(ev.time_label)}</span>` : ""}
+              ${ev.location ? `<span>📍 ${escapeHtml(ev.location)}</span>` : ""}
+            </div>
+            ${ev.description ? `<p class="event-desc">${escapeHtml(ev.description)}</p>` : ""}
+            <div class="event-need-box">
+              <strong>🎒 Was ich dafür brauche:</strong> ${escapeHtml(ev.what_i_need || "Keine besonderen Unterlagen angegeben.")}
+            </div>
+            <div class="event-source">📎 Quelle: ${sourceHtml}</div>
+          </div>
+        </article>`;
+    }
+    html += `</div>`;
+  }
+
+  container.innerHTML = html;
+}
+
+async function triggerDeepEventScan(force = false) {
+  try {
+    const job = await apiFetch("/api/actions/scan-events", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    });
+    renderJobBanner(job);
+    startJobPolling();
+  } catch (err) {
+    renderJobBanner({ status: "error", message: err.message });
+  }
 }
 
 function b64ToBytes(b64) {
@@ -922,6 +1123,19 @@ function bindEvents() {
       applyTaskFilters();
     });
   });
+
+  $("eventSearch").addEventListener("input", applyEventFilters);
+  $("eventCourseFilter").addEventListener("change", applyEventFilters);
+  document.querySelectorAll("#eventFilterChips .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll("#eventFilterChips .chip").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      state.eventFilter = chip.dataset.filter;
+      applyEventFilters();
+    });
+  });
+  if ($("btnScanEvents")) $("btnScanEvents").addEventListener("click", () => triggerDeepEventScan(false));
+  if ($("btnForceEvents")) $("btnForceEvents").addEventListener("click", () => triggerDeepEventScan(true));
 
   $("settingsForm").addEventListener("submit", saveSettings);
   $("btnToggleEmail").addEventListener("click", toggleEmailEnabled);

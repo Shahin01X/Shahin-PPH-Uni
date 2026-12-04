@@ -162,8 +162,37 @@ class StateStore:
                     email_sent INTEGER NOT NULL DEFAULT 0
                 );
 
+                CREATE TABLE IF NOT EXISTS analyzed_sources (
+                    source_key TEXT PRIMARY KEY,
+                    course_id TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    doc_type TEXT DEFAULT '',
+                    title TEXT DEFAULT '',
+                    url TEXT DEFAULT '',
+                    analyzed_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS course_events (
+                    event_key TEXT PRIMARY KEY,
+                    course_id TEXT NOT NULL,
+                    course_name TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    date_iso TEXT,
+                    date_label TEXT NOT NULL,
+                    time_label TEXT DEFAULT '',
+                    location TEXT DEFAULT '',
+                    what_i_need TEXT DEFAULT '',
+                    description TEXT DEFAULT '',
+                    source_name TEXT DEFAULT '',
+                    source_url TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_items_type ON items(item_type);
                 CREATE INDEX IF NOT EXISTS idx_briefings_created ON briefings(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_events_date ON course_events(date_iso ASC);
+                CREATE INDEX IF NOT EXISTS idx_events_course ON course_events(course_id);
                 """
             )
             # Lightweight migrations if DB was created before meta_json / short_name columns existed
@@ -647,10 +676,114 @@ class StateStore:
             "tasks": tasks,
             "announcements": announcements,
             "materials": materials,
+            "events": self.get_events(),
+            "events_meta": self.get_events_meta(),
             "runs": runs,
             "latest_briefing": self.get_latest_briefing(),
             "briefing_history": self.list_briefings(limit=15),
         }
+
+    def get_analyzed_hashes(self, course_id: str | None = None) -> dict[str, str]:
+        with self._connect() as conn:
+            if course_id:
+                rows = conn.execute(
+                    "SELECT source_key, content_hash FROM analyzed_sources WHERE course_id = ?",
+                    (course_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT source_key, content_hash FROM analyzed_sources"
+                ).fetchall()
+            return {str(r["source_key"]): str(r["content_hash"]) for r in rows}
+
+    def replace_course_events(
+        self,
+        course_id: str,
+        events: list[dict[str, Any]],
+        sources: list[dict[str, Any]],
+        updated_at: str,
+    ) -> None:
+        """Atomically update extracted events and analyzed document hashes for one course."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM course_events WHERE course_id = ?", (course_id,))
+            for ev in events:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO course_events (
+                        event_key, course_id, course_name, title, category,
+                        date_iso, date_label, time_label, location,
+                        what_i_need, description, source_name, source_url, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ev["event_key"],
+                        course_id,
+                        ev["course_name"],
+                        ev["title"],
+                        ev["category"],
+                        ev.get("date_iso"),
+                        ev["date_label"],
+                        ev.get("time_label", ""),
+                        ev.get("location", ""),
+                        ev.get("what_i_need", ""),
+                        ev.get("description", ""),
+                        ev.get("source_name", ""),
+                        ev.get("source_url", ""),
+                        updated_at,
+                    ),
+                )
+            for src in sources:
+                conn.execute(
+                    """
+                    INSERT INTO analyzed_sources (
+                        source_key, course_id, content_hash, doc_type, title, url, analyzed_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_key) DO UPDATE SET
+                        content_hash = excluded.content_hash,
+                        doc_type = excluded.doc_type,
+                        title = excluded.title,
+                        url = excluded.url,
+                        analyzed_at = excluded.analyzed_at
+                    """,
+                    (
+                        src["source_key"],
+                        course_id,
+                        src["content_hash"],
+                        src.get("doc_type", ""),
+                        src.get("title", ""),
+                        src.get("url", ""),
+                        updated_at,
+                    ),
+                )
+
+    def get_events(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT event_key, course_id, course_name, title, category,
+                       date_iso, date_label, time_label, location,
+                       what_i_need, description, source_name, source_url, updated_at
+                FROM course_events
+                ORDER BY COALESCE(date_iso, '9999-12-31') ASC, course_name COLLATE NOCASE, title COLLATE NOCASE
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_events_meta(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            src_row = conn.execute(
+                "SELECT COUNT(*) AS cnt, MAX(analyzed_at) AS last_at FROM analyzed_sources"
+            ).fetchone()
+            ev_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM course_events"
+            ).fetchone()
+            return {
+                "analyzed_sources_count": int(src_row["cnt"] or 0) if src_row else 0,
+                "last_deep_scan_at": str(src_row["last_at"]) if (src_row and src_row["last_at"]) else None,
+                "total_events_count": int(ev_row["cnt"] or 0) if ev_row else 0,
+            }
 
     def get_task_by_key(self, task_key: str) -> dict[str, Any] | None:
         with self._connect() as conn:
