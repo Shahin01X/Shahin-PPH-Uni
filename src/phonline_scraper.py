@@ -1,18 +1,24 @@
-"""PH-Online (CAMPUSonline / PPH Augustinum) scraper for registered exams."""
+"""PH-Online (CAMPUSonline / PPH Augustinum) scraper for registered exams.
+
+Combines:
+1. Personal Calendar CSV export (`wbKalender.wbExport`, EREIGNIS_TYP == 'Prüfungstermin')
+   for exact dates, start/end times, and rooms.
+2. `slc.xm.exr/registered-exams` JSON (`examOffers`) for exam mode (Mündlich/Schriftlich),
+   permitted tools/materials (Hilfsmittel), comments, and deregistration deadlines.
+"""
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import logging
 import os
-import re
-import threading
 from datetime import datetime
 from typing import Any
 
 from bs4 import BeautifulSoup
-from google import genai
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from src.config import Settings
@@ -22,58 +28,53 @@ from src.moodle_scraper import clean_course_name
 logger = logging.getLogger("moodle_briefing.phonline")
 
 PHONLINE_BASE_URL = "https://www.ph-online.ac.at/pph-augustinum"
-
-PHONLINE_EXAM_PARSE_INSTRUCTION = """Du erhältst Rohdaten (JSON-API-Antworten und/oder Seitentext) aus PH-Online (CAMPUSonline der PPH Augustinum) für einen eingeloggten Studierenden.
-
-Extrahiere AUSSCHLIESSLICH Prüfungen, zu denen der/die Studierende AKTIV ANGEMELDET ist (z.B. Status „Angemeldet“, „Fixplatz“, „Bestätigt“, „REGISTERED“, „confirmed“).
-IGNORIERE STRIKT:
-- Prüfungen mit Status „Nicht angemeldet“, „Abgemeldet“, „DEREGISTERED“, „Storniert“, „Anmeldung möglich“ oder reine Angebotslisten ohne Anmeldung!
-- Bereits benotete / abgeschlossene Prüfungen aus vergangenen Semestern (vor Oktober 2026).
-
-Gib AUSSCHLIESSLICH ein gültiges JSON-Array zurück (kein Markdown, kein Text davor oder danach).
-Jedes Objekt im Array hat exakt diese Felder:
-{
-  "course_name": "Kurzer, sauberer Fachname ohne LV-Nummern (z.B. 'Linguistische Grundlagen')",
-  "title": "Prüfungstitel (z.B. 'Prüfung: Linguistische Grundlagen')",
-  "date_iso": "YYYY-MM-DDTHH:MM" oder "YYYY-MM-DD",
-  "date_label": "Lesbares deutsches Datum, z.B. 'Di, 02.02.2027'",
-  "time_label": "Uhrzeit, z.B. '10:00–11:30 Uhr' oder ''",
-  "location": "Hörsaal / Raum / Online falls angegeben, sonst ''",
-  "examiner": "Prüfer*in falls angegeben, sonst ''",
-  "status": "Angemeldet"
-}
-
-Wenn der/die Studierende aktuell zu KEINER Prüfung angemeldet ist, gib exakt `[]` zurück!
-"""
+WEEKDAYS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
 
 class PHOnlineAuthError(RuntimeError):
     """Raised when PH-Online authentication fails."""
 
 
-def _clean(text: str) -> str:
+def _clean(text: Any) -> str:
     return " ".join(str(text or "").split()).strip()
 
 
-def _parse_json_array(raw_text: str) -> list[dict[str, Any]]:
-    text = (raw_text or "").strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
-            text = "\n".join(lines[1:-1]).strip()
-    start = text.find("[")
-    end = text.rfind("]")
-    if start == -1 or end == -1 or end < start:
-        return []
+def _lang_val(obj: Any) -> str:
+    """Extract German value from a CAMPUSonline langdata object."""
+    if isinstance(obj, str):
+        return _clean(obj)
+    if not isinstance(obj, dict):
+        return ""
+    if obj.get("value"):
+        return _clean(obj["value"])
+    trans = (obj.get("translations") or {}).get("translation") or []
+    for t in trans:
+        if isinstance(t, dict) and t.get("lang") == "de" and t.get("value"):
+            return _clean(t["value"])
+    for t in trans:
+        if isinstance(t, dict) and t.get("value"):
+            return _clean(t["value"])
+    return ""
+
+
+def _fmt_iso_date_de(date_iso: str) -> str:
     try:
-        parsed = json.loads(text[start : end + 1])
-        return [x for x in parsed if isinstance(x, dict)] if isinstance(parsed, list) else []
-    except json.JSONDecodeError:
-        return []
+        dt = datetime.fromisoformat(date_iso[:10])
+        return f"{WEEKDAYS_DE[dt.weekday()]}, {dt.strftime('%d.%m.%Y')}"
+    except ValueError:
+        return date_iso
+
+
+def _fmt_iso_dt_de(dt_iso: str) -> str:
+    try:
+        dt = datetime.fromisoformat(dt_iso[:19])
+        return dt.strftime("%d.%m.%Y %H:%M Uhr")
+    except ValueError:
+        return dt_iso
 
 
 class PHOnlineScraper:
-    """Logs into PH-Online (PPH Augustinum) and extracts only actively registered exams."""
+    """Logs into PH-Online (PPH Augustinum) and extracts all actively registered exams."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -93,8 +94,7 @@ class PHOnlineScraper:
         if "/auth/" in url or "#/login" in url:
             return True
         try:
-            has_kc = page.locator("#kc-login, input[name='password'], #username").count() > 0
-            return bool(has_kc)
+            return page.locator("#kc-login, input[name='password'], #username").count() > 0
         except Exception:
             return False
 
@@ -125,7 +125,7 @@ class PHOnlineScraper:
             page.wait_for_load_state("networkidle", timeout=20_000)
         except PlaywrightTimeoutError:
             pass
-        page.wait_for_timeout(2000)
+        page.wait_for_timeout(1500)
 
         if self._is_on_login_page(page):
             soup = BeautifulSoup(page.content(), "html.parser")
@@ -135,7 +135,6 @@ class PHOnlineScraper:
             err_txt = _clean(err_el.get_text(" ", strip=True)) if err_el else ""
             if err_txt:
                 return False, f"PH-Online Anmeldung fehlgeschlagen: {err_txt}"
-            # Check if 2FA / OTP is requested
             if page.locator("input[name='otp'], #otp").count() > 0:
                 return (
                     False,
@@ -143,7 +142,7 @@ class PHOnlineScraper:
                 )
             return False, f"PH-Online Anmeldung nicht erfolgreich (URL: {page.url})."
 
-        logger.info("PH-Online Login erfolgreich! Aktuelle URL: %s", page.url)
+        logger.info("PH-Online Login erfolgreich!")
         return True, "PH-Online erfolgreich verbunden!"
 
     def login_and_save(self, username: str, password: str, remember: bool = True) -> tuple[bool, str]:
@@ -168,244 +167,232 @@ class PHOnlineScraper:
             finally:
                 context.close()
 
-    def _collect_exam_evidence(self, page: Page) -> dict[str, Any]:
-        """Navigate CAMPUSonline exam views and capture both JSON REST payloads and rendered DOM text."""
-        captured_json: list[dict[str, Any]] = []
-        captured_texts: list[dict[str, str]] = []
-
-        def on_response(resp: Any) -> None:
-            try:
-                url = resp.url
-                ct = (resp.headers.get("content-type") or "").lower()
-                if "json" not in ct or resp.status != 200:
-                    return
-                url_low = url.lower()
-                if any(
-                    kw in url_low
-                    for kw in ("exam", "pruef", "registr", "anmeld", "slc.xm", "assessment", "student")
-                ):
-                    body = resp.text()
-                    if body and len(body) > 20:
-                        captured_json.append(
-                            {
-                                "url": url[:220],
-                                "body": body[:16000],
-                            }
-                        )
-            except Exception:
-                pass
-
-        page.on("response", on_response)
-
-        # Try known CAMPUSonline exam registration routes & classic PL exam pages
-        candidate_urls = [
-            f"{self.base_url}/ee/ui/ca2/app/desktop/#/slc.xm.ex/student/exams",
-            f"{self.base_url}/ee/ui/ca2/app/desktop/#/slc.xm.ex/student/exam-registrations",
-            f"{self.base_url}/ee/ui/ca2/app/desktop/#/pl/ui/$ctx/wbAnmeldung.pruefAnmeldung",
-            f"{self.base_url}/ee/ui/ca2/app/desktop/#/pl/ui/$ctx/wbstpcs.showSpoTree",
-            f"{self.base_url}/wbAnmeldung.pruefAnmeldung",
-        ]
-
-        # Also inspect desktop home tiles to find exact exam registration link dynamically!
+    def _fetch_exam_offers_json(self, page: Page) -> list[dict[str, Any]]:
+        """Navigate to 'Meine Prüfungen' and intercept the full slc.xm.exr/registered-exams JSON."""
         try:
             page.goto(
                 f"{self.base_url}/ee/ui/ca2/app/desktop/#/home",
+                wait_until="networkidle",
+                timeout=25_000,
+            )
+            page.wait_for_timeout(800)
+            with page.expect_response(
+                lambda r: "slc.xm.exr/registered-exams" in r.url
+                and "$filter" in r.url
+                and r.status == 200,
+                timeout=25_000,
+            ) as resp_info:
+                page.locator("a", has_text="Meine Prüfungen").first.click()
+            payload = resp_info.value.json()
+            offers = payload.get("examOffers") if isinstance(payload, dict) else []
+            if isinstance(offers, list):
+                logger.info("PH-Online examOffers geladen: %d Einträge.", len(offers))
+                return offers
+        except Exception as exc:
+            logger.warning("PH-Online examOffers Abruf fehlgeschlagen (nutze Kalender-CSV): %s", exc)
+        return []
+
+    def _fetch_calendar_csv_exams(self, page: Page) -> list[dict[str, Any]]:
+        """Download the Personal Calendar UTF-8 CSV export and extract all 'Prüfungstermin' rows."""
+        try:
+            page.goto(
+                f"{self.base_url}/wbKalender.wbExport?pMode=I",
                 wait_until="domcontentloaded",
                 timeout=25_000,
             )
-            page.wait_for_timeout(3000)
-            # Click any tile or menu item mentioning "Prüfung" / "Prüfungsanmeldung"
-            tile_links = page.evaluate(
-                """() => {
-                    const out = [];
-                    for (const el of document.querySelectorAll('a, button')) {
-                        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
-                        if (/pr[üu]fungsanmeldung|meine pr[üu]fungen|pr[üu]fungstermine/i.test(txt)) {
-                            out.push({ text: txt.slice(0, 80), href: el.href || '' });
-                        }
-                    }
-                    return out;
-                }"""
-            )
-            for item in tile_links:
-                if item.get("href") and item["href"] not in candidate_urls:
-                    candidate_urls.insert(0, item["href"])
-            logger.info("PH-Online Desktop Prüfungs-Links gefunden: %s", [t["text"] for t in tile_links[:5]])
+            page.wait_for_timeout(800)
+            page.locator("input[name='pOutputFormat'][value='2']").check()
+            page.locator("input[name='pCharset'][value='UTF8']").check()
+            with page.expect_download(timeout=20_000) as dl_info:
+                page.locator("a, button, input[type='submit'], input[type='button']").filter(
+                    has_text="Download"
+                ).last.click()
+            dl_path = dl_info.value.path()
+            if not dl_path:
+                return []
+            csv_text = open(dl_path, encoding="utf-8-sig", errors="replace").read()
+            reader = csv.DictReader(io.StringIO(csv_text))
+            rows = []
+            for row in reader:
+                ev_type = _clean(row.get("EREIGNIS_TYP") or "").lower()
+                if "prüf" in ev_type or "pruef" in ev_type:
+                    rows.append(row)
+            logger.info("PH-Online Kalender-CSV geladen: %d Prüfungszeilen.", len(rows))
+            return rows
         except Exception as exc:
-            logger.debug("PH-Online Home-Tile-Suche: %s", exc)
-
-        visited: set[str] = set()
-        for url in candidate_urls:
-            if url in visited:
-                continue
-            visited.add(url)
-            try:
-                page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-                try:
-                    page.wait_for_load_state("networkidle", timeout=8_000)
-                except PlaywrightTimeoutError:
-                    pass
-                page.wait_for_timeout(2000)
-
-                # Capture main document text AND any embedded iframe text (CAMPUSonline wraps classic pages in iframes!)
-                texts = []
-                for frame in page.frames:
-                    try:
-                        ftxt = _clean(frame.inner_text("body"))
-                        if ftxt and len(ftxt) > 40:
-                            texts.append(ftxt)
-                    except Exception:
-                        pass
-                combined = "\n---\n".join(texts)
-                if combined and any(
-                    kw in combined.lower()
-                    for kw in ("prüfung", "angemeldet", "termin", "anmeldung", "datum")
-                ):
-                    captured_texts.append(
-                        {
-                            "url": page.url[:220],
-                            "text": combined[:14000],
-                        }
-                    )
-            except Exception as exc:
-                logger.debug("PH-Online Route %s übersprungen: %s", url, exc)
-
-        # Also attempt direct authenticated fetch against standard CAMPUSonline REST endpoints
-        direct_rest_endpoints = [
-            f"{self.base_url}/ee/rest/slc.xm.ex/student/examRegistrations",
-            f"{self.base_url}/ee/rest/slc.xm.ex/student/exams",
-            f"{self.base_url}/ee/rest/slc.xm.ex/exam-registrations",
-        ]
-        for ep in direct_rest_endpoints:
-            try:
-                res = page.evaluate(
-                    """async (url) => {
-                        try {
-                            const r = await fetch(url, { credentials: 'include', headers: { 'Accept': 'application/json' } });
-                            if (!r.ok) return null;
-                            const txt = await r.text();
-                            return txt.slice(0, 16000);
-                        } catch (_) { return null; }
-                    }""",
-                    ep,
-                )
-                if res and len(res) > 20 and not res.lstrip().startswith("<"):
-                    captured_json.append({"url": ep, "body": res})
-            except Exception:
-                pass
-
-        logger.info(
-            "PH-Online Rohdaten gesammelt: %d JSON-Antworten, %d Seitenansichten.",
-            len(captured_json),
-            len(captured_texts),
-        )
-        return {
-            "json_responses": captured_json[:12],
-            "page_texts": captured_texts[:6],
-        }
-
-    def _extract_registered_exams_ai(
-        self, evidence: dict[str, Any], now: datetime
-    ) -> list[dict[str, Any]]:
-        """Use Gemini to parse ONLY actively registered exams from PH-Online JSON/DOM evidence."""
-        if not evidence.get("json_responses") and not evidence.get("page_texts"):
+            logger.warning("PH-Online Kalender-CSV Export fehlgeschlagen: %s", exc)
             return []
 
-        self.settings.validate_for_ai()
-        client = genai.Client(api_key=self.settings.gemini_api_key)
+    def _merge_offers_and_calendar(
+        self,
+        offers: list[dict[str, Any]],
+        cal_rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Deterministically combine Personal Calendar exam slots with examOffers metadata."""
+        # Index examOffers by normalized course name (for mode, tools, comment, deregistration deadline)
+        offers_by_course: dict[str, dict[str, Any]] = {}
+        for off in offers:
+            cname = clean_course_name(_lang_val(off.get("courseName")))
+            if not cname:
+                continue
+            offers_by_course[cname.lower()] = off
 
-        prompt = (
-            f"Heutiges Datum: {now.strftime('%d.%m.%Y')} (Studienjahr 2026/27).\n"
-            "Extrahiere ausschließlich AKTIV ANGEMELDETE Prüfungen aus diesen PH-Online-Daten als JSON-Array:\n\n"
-            + json.dumps(evidence, ensure_ascii=False, indent=1)[:45000]
-        )
+        # Group calendar rows by (course_name, date, start_time, end_time) to merge multi-room exams cleanly
+        grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for row in cal_rows:
+            raw_title = _clean(row.get("TITEL") or "")
+            cname = clean_course_name(raw_title)
+            datum = _clean(row.get("DATUM") or "")  # DD.MM.YYYY
+            von = _clean(row.get("VON") or "")      # HH:MM
+            bis = _clean(row.get("BIS") or "")      # HH:MM
+            ort = _clean(row.get("ORT") or "")
+            note = _clean(row.get("ANMERKUNG") or "")
+            lecturer = _clean(row.get("VORTRAGENDER_KONTAKTPERSON") or "")
+            if not cname or not datum:
+                continue
 
-        raw_response = ""
-        for model_name in ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-carbon"):
             try:
-                box: dict[str, Any] = {}
+                dt = datetime.strptime(datum, "%d.%m.%Y")
+                date_part = dt.strftime("%Y-%m-%d")
+                date_label = f"{WEEKDAYS_DE[dt.weekday()]}, {datum}"
+            except ValueError:
+                date_part = ""
+                date_label = datum
 
-                def _invoke(m: str = model_name) -> None:
-                    try:
-                        box["interaction"] = client.interactions.create(
-                            model=m,
-                            input=prompt,
-                            system_instruction=PHONLINE_EXAM_PARSE_INSTRUCTION,
-                            generation_config={"temperature": 0.0},
-                            store=False,
-                            timeout=30.0,
-                        )
-                    except Exception as exc:
-                        box["error"] = exc
+            is_all_day = (von == "00:00" and bis in {"23:59", "23:55", "00:00"})
+            date_iso = (
+                f"{date_part}T{von}"
+                if (date_part and von and not is_all_day)
+                else (date_part or None)
+            )
+            time_label = "" if is_all_day else (f"{von}–{bis} Uhr" if (von and bis) else (f"{von} Uhr" if von else ""))
 
-                t = threading.Thread(target=_invoke, daemon=True)
-                t.start()
-                t.join(timeout=35.0)
-                if t.is_alive():
-                    raise TimeoutError(f"Timeout bei {model_name}")
-                if "error" in box:
-                    raise box["error"]
-                txt = (box["interaction"].output_text or "").strip()
-                if txt:
-                    raw_response = txt
-                    break
-            except Exception as exc:
-                logger.warning("PH-Online Prüfungs-Parsing mit %s fehlgeschlagen: %s", model_name, exc)
+            key = (cname.lower(), date_part, von, bis)
+            if key not in grouped:
+                grouped[key] = {
+                    "course_name": cname,
+                    "date_iso": date_iso,
+                    "date_label": date_label,
+                    "time_label": time_label,
+                    "rooms": [ort] if ort else [],
+                    "note": note,
+                    "lecturer": lecturer,
+                }
+            else:
+                if ort and ort not in grouped[key]["rooms"]:
+                    grouped[key]["rooms"].append(ort)
 
-        parsed = _parse_json_array(raw_response)
         results: list[dict[str, Any]] = []
-        seen: set[str] = set()
+        seen_courses: set[str] = set()
 
-        for item in parsed:
-            cname = clean_course_name(str(item.get("course_name") or ""))
-            title = _clean(str(item.get("title") or ""))
-            date_label = _clean(str(item.get("date_label") or ""))
-            if not title or not date_label:
-                continue
-            date_iso = str(item.get("date_iso") or "").strip() or None
-            if date_iso and not re.match(r"^202[6-8]-\d{2}-\d{2}", date_iso):
-                if re.match(r"^\d{4}-", date_iso):
-                    continue
-                date_iso = None
+        for entry in grouped.values():
+            cname = entry["course_name"]
+            seen_courses.add(cname.lower())
+            offer = offers_by_course.get(cname.lower(), {})
 
-            sig = f"phonline|{cname.lower()}|{title.lower()[:40]}|{date_iso or date_label}"
-            if sig in seen:
-                continue
-            seen.add(sig)
+            mode = _lang_val(offer.get("examMode"))
+            tools = _clean(offer.get("exExamPlanningTools") or "")
+            comment = _clean(offer.get("exExamPlanningComment") or "")
+            dereg_iso = (offer.get("deRegistrationEnd") or {}).get("value") or ""
 
-            examiner = _clean(str(item.get("examiner") or ""))
-            desc = "Verbindlich angemeldete Prüfung laut PH-Online."
-            if examiner:
-                desc += f" Prüfer*in: {examiner}."
+            title = f"Prüfung: {cname}"
+            if mode:
+                title += f" ({mode})"
 
+            needs: list[str] = ["✅ In PH-Online verbindlich angemeldet (Studierendenausweis/Lichtbildausweis mitnehmen)."]
+            if tools:
+                needs.append(f"Erlaubte Hilfsmittel: {tools}.")
+            if comment:
+                needs.append(f"Hinweis: {comment}.")
+            if entry["note"]:
+                needs.append(entry["note"])
+
+            desc_parts = ["Angemeldeter Prüfungstermin aus deinem persönlichen PH-Online-Kalender."]
+            if entry["lecturer"]:
+                desc_parts.append(f"Prüfer*in: {entry['lecturer']}.")
+            if dereg_iso:
+                desc_parts.append(f"Abmeldefrist bis {_fmt_iso_dt_de(dereg_iso)}.")
+
+            sig = f"phonline|{cname.lower()}|{entry['date_iso'] or entry['date_label']}"
             results.append(
                 {
                     "event_key": "ev:ph:" + hashlib.sha256(sig.encode("utf-8")).hexdigest()[:16],
                     "course_id": "phonline",
-                    "course_name": cname or title,
+                    "course_name": cname,
+                    "title": title,
+                    "category": "Prüfung",
+                    "date_iso": entry["date_iso"],
+                    "date_label": entry["date_label"],
+                    "time_label": entry["time_label"],
+                    "location": " / ".join(entry["rooms"]),
+                    "what_i_need": " ".join(needs),
+                    "description": " ".join(desc_parts),
+                    "source_name": "PH-Online Kalender (Angemeldete Prüfung)",
+                    "source_url": f"{self.base_url}/ee/ui/ca2/app/desktop/#/slc.xm.exr/exExamMyRegistration?$ctx=lang=DE",
+                }
+            )
+
+        # Fallback: include any registered examOffer that was NOT yet in the Personal Calendar CSV
+        for cname_low, offer in offers_by_course.items():
+            if cname_low in seen_courses:
+                continue
+            cname = clean_course_name(_lang_val(offer.get("courseName")))
+            exam_date_raw = (
+                (offer.get("examDate") or {}).get("value")
+                or (offer.get("exExamDate") or {}).get("value")
+                or (offer.get("dateFrom") or {}).get("value")
+                or ""
+            )
+            if not exam_date_raw:
+                continue
+            date_iso = str(exam_date_raw)[:16]
+            date_label = _fmt_iso_date_de(date_iso)
+            time_label = f"{date_iso[11:16]} Uhr" if len(date_iso) >= 16 and date_iso[11:16] != "00:00" else ""
+            mode = _lang_val(offer.get("examMode"))
+            tools = _clean(offer.get("exExamPlanningTools") or "")
+            comment = _clean(offer.get("exExamPlanningComment") or "")
+            dereg_iso = (offer.get("deRegistrationEnd") or {}).get("value") or ""
+
+            title = f"Prüfung: {cname}" + (f" ({mode})" if mode else "")
+            needs = ["✅ In PH-Online verbindlich angemeldet (Studierendenausweis mitnehmen)."]
+            if tools:
+                needs.append(f"Hilfsmittel: {tools}.")
+            if comment:
+                needs.append(f"Hinweis: {comment}.")
+            desc = "Verbindlich angemeldete Prüfung aus PH-Online."
+            if dereg_iso:
+                desc += f" Abmeldefrist bis {_fmt_iso_dt_de(dereg_iso)}."
+
+            sig = f"phonline|{cname.lower()}|{date_iso}"
+            results.append(
+                {
+                    "event_key": "ev:ph:" + hashlib.sha256(sig.encode("utf-8")).hexdigest()[:16],
+                    "course_id": "phonline",
+                    "course_name": cname,
                     "title": title,
                     "category": "Prüfung",
                     "date_iso": date_iso,
                     "date_label": date_label,
-                    "time_label": _clean(str(item.get("time_label") or "")),
-                    "location": _clean(str(item.get("location") or "")),
-                    "what_i_need": "✅ In PH-Online verbindlich angemeldet (Lichtbildausweis / Studierendenausweis mitnehmen).",
+                    "time_label": time_label,
+                    "location": _clean(_lang_val(offer.get("roomName") or offer.get("location"))),
+                    "what_i_need": " ".join(needs),
                     "description": desc,
                     "source_name": "PH-Online (Angemeldete Prüfung)",
-                    "source_url": f"{self.base_url}/",
+                    "source_url": f"{self.base_url}/ee/ui/ca2/app/desktop/#/slc.xm.exr/exExamMyRegistration?$ctx=lang=DE",
                 }
             )
+
+        results.sort(key=lambda x: x.get("date_iso") or "9999-12-31")
         return results
 
     def fetch_registered_exams(self) -> list[dict[str, Any]]:
-        """Log into PH-Online and return all actively registered upcoming exams."""
+        """Log into PH-Online and return ALL actively registered upcoming exams."""
         creds = self._get_credentials()
         if not creds:
             raise PHOnlineAuthError(
                 "Noch kein PH-Online Login gespeichert. Klicke im Reiter „Termine“ auf „🎓 PH-Online verbinden“."
             )
 
-        now = datetime.now(self.settings.tz)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         with sync_playwright() as p:
             context = p.chromium.launch_persistent_context(
@@ -414,6 +401,7 @@ class PHOnlineScraper:
                 locale="de-AT",
                 timezone_id=self.settings.timezone_name,
                 viewport={"width": 1366, "height": 900},
+                accept_downloads=True,
             )
             try:
                 page = context.pages[0] if context.pages else context.new_page()
@@ -421,26 +409,11 @@ class PHOnlineScraper:
                 if not ok:
                     raise PHOnlineAuthError(msg)
 
-                evidence = self._collect_exam_evidence(page)
-                # Save debug snapshot locally (gitignored in data/) to inspect if needed
-                debug_path = self.settings.data_dir / "phonline_last_debug.json"
-                debug_path.write_text(
-                    json.dumps(
-                        {
-                            "fetched_at": now.isoformat(),
-                            "json_urls": [j["url"] for j in evidence["json_responses"]],
-                            "page_urls": [t["url"] for t in evidence["page_texts"]],
-                            "json_count": len(evidence["json_responses"]),
-                            "page_count": len(evidence["page_texts"]),
-                        },
-                        ensure_ascii=False,
-                        indent=2,
-                    ),
-                    encoding="utf-8",
-                )
+                offers = self._fetch_exam_offers_json(page)
+                cal_rows = self._fetch_calendar_csv_exams(page)
             finally:
                 context.close()
 
-        exams = self._extract_registered_exams_ai(evidence, now)
-        logger.info("PH-Online Sync abgeschlossen: %d angemeldete Prüfungen gefunden.", len(exams))
+        exams = self._merge_offers_and_calendar(offers, cal_rows)
+        logger.info("PH-Online Sync abgeschlossen: %d angemeldete Prüfungen übernommen.", len(exams))
         return exams
