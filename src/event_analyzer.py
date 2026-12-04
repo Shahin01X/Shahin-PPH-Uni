@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import threading
+import time
 from datetime import datetime
 from typing import Any, Callable
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -498,26 +499,44 @@ def _parse_json_array(raw_text: str) -> list[dict[str, Any]]:
         return []
 
 
+DOC_TYPE_PRIORITY: dict[str, int] = {
+    "course_page": 0,
+    "assign": 1,
+    "page": 2,
+    "excel": 3,
+    "forum": 4,
+    "word": 5,
+    "pptx": 6,
+    "text": 7,
+    "pdf": 8,
+}
+
+
 def _extract_events_with_gemini(
     client: genai.Client,
     course: MoodleCourse,
     docs: list[ExtractedDocument],
     now: datetime,
-) -> list[dict[str, Any]]:
-    """Send all compacted course documents to Gemini in one call and return normalized events."""
-    # Pack documents cleanly up to a generous prompt budget (~70k chars per course)
+) -> tuple[list[dict[str, Any]], bool]:
+    """Send compacted course documents to Gemini in one call and return (events, succeeded)."""
+    # Sort so schedules (course page, assignments, pages, Excel, forums, Word, PPTX) always come before big PDFs
+    ordered_docs = sorted(
+        docs,
+        key=lambda d: (DOC_TYPE_PRIORITY.get(d.doc_type, 9), len(d.text)),
+    )
+
     packed_docs: list[dict[str, str]] = []
     total_chars = 0
-    per_doc_cap = 9000 if len(docs) <= 12 else 5500
-    max_total_chars = 70_000
+    per_doc_cap = 4000 if len(ordered_docs) <= 10 else 2800
+    max_total_chars = 28_000
 
-    for doc in docs:
+    for doc in ordered_docs:
         compact = compact_for_event_extraction(doc.text, max_chars=per_doc_cap)
         if not compact.strip():
             continue
         if total_chars + len(compact) > max_total_chars:
             remaining = max_total_chars - total_chars
-            if remaining < 800:
+            if remaining < 500:
                 break
             compact = compact[:remaining]
         packed_docs.append(
@@ -531,7 +550,7 @@ def _extract_events_with_gemini(
         total_chars += len(compact)
 
     if not packed_docs:
-        return []
+        return [], True
 
     prompt = (
         f"Heutiges Datum: {now.strftime('%d.%m.%Y')} (Studienjahr 2026/27).\n"
@@ -554,16 +573,16 @@ def _extract_events_with_gemini(
                         system_instruction=EVENT_SYSTEM_INSTRUCTION,
                         generation_config={"temperature": 0.1},
                         store=False,
-                        timeout=30.0,
+                        timeout=35.0,
                     )
                 except Exception as exc:
                     result_box["error"] = exc
 
             worker = threading.Thread(target=_invoke, daemon=True)
             worker.start()
-            worker.join(timeout=35.0)
+            worker.join(timeout=40.0)
             if worker.is_alive():
-                raise TimeoutError(f"Timeout (>35s) bei {model_name}")
+                raise TimeoutError(f"Timeout (>40s) bei {model_name}")
             if "error" in result_box:
                 raise result_box["error"]
 
@@ -576,9 +595,10 @@ def _extract_events_with_gemini(
             logger.warning("Termin-Analyse für '%s' mit %s fehlgeschlagen: %s", course.name, model_name, exc)
             if any(tok in err_str for tok in ("api_key_invalid", "invalid api key", "401", "403")):
                 raise
+            time.sleep(2.0)
 
     if not raw_response:
-        return []
+        return [], False
 
     raw_events = _parse_json_array(raw_response)
     normalized: list[dict[str, Any]] = []
@@ -594,7 +614,6 @@ def _extract_events_with_gemini(
         date_iso_raw = ev.get("date_iso")
         date_iso = str(date_iso_raw).strip() if date_iso_raw else None
         if date_iso and not re.match(r"^202[6-8]-\d{2}-\d{2}", date_iso):
-            # Reject ancient historical years (e.g. 1998, 2021) or invalid dates
             if re.match(r"^\d{4}-", date_iso):
                 continue
             date_iso = None
@@ -627,7 +646,66 @@ def _extract_events_with_gemini(
             }
         )
 
-    return normalized
+    return normalized, True
+
+
+def _merge_official_tasks(
+    course: MoodleCourse,
+    events: list[dict[str, Any]],
+    store: StateStore,
+) -> list[dict[str, Any]]:
+    """Ensure official Moodle assignments/quizzes with due dates are always represented in Termine."""
+    dash = store.get_dashboard_data()
+    existing_keys = {
+        (ev.get("date_iso") or "")[:10] + "|" + ev["title"].lower()[:25]
+        for ev in events
+    }
+    merged = list(events)
+    for t in dash.get("tasks", []):
+        if t.get("course_id") != course.course_id:
+            continue
+        if (t.get("status") or "").strip().lower() == "abgegeben":
+            continue
+        due_iso = (t.get("due_at") or "")[:16] or None
+        sig = ((due_iso or "")[:10]) + "|" + (t.get("title") or "").lower()[:25]
+        # Skip if Gemini already extracted an event on the exact same date with overlapping title
+        if any(
+            (ev.get("date_iso") or "")[:10] == (due_iso or "")[:10]
+            and (
+                t["title"].lower()[:15] in ev["title"].lower()
+                or ev["title"].lower()[:15] in t["title"].lower()
+            )
+            for ev in merged
+            if due_iso
+        ):
+            continue
+        if sig in existing_keys:
+            continue
+        existing_keys.add(sig)
+        what_need = (t.get("ai_summary") or t.get("description") or "").strip()
+        if what_need:
+            what_need = re.sub(r"[*_#]+", "", what_need).replace("\n", " ")[:280]
+        else:
+            what_need = "Siehe Aufgabenbeschreibung direkt in Moodle."
+        ev_key = "ev:" + hashlib.sha256(f"task|{t['task_key']}".encode("utf-8")).hexdigest()[:16]
+        merged.append(
+            {
+                "event_key": ev_key,
+                "course_id": course.course_id,
+                "course_name": clean_course_name(course.name),
+                "title": t["title"],
+                "category": "Abgabe",
+                "date_iso": due_iso,
+                "date_label": t.get("due_label") or (due_iso or "Offen"),
+                "time_label": (due_iso[11:16] + " Uhr") if (due_iso and len(due_iso) >= 16) else "",
+                "location": "Moodle-Abgabe",
+                "what_i_need": what_need,
+                "description": f"Offizielle Moodle-Abgabe ({t.get('activity_type', 'Aufgabe')}) – Status: {t.get('status', 'Offen')}.",
+                "source_name": f"Moodle-Aufgabe: {t['title']}",
+                "source_url": t.get("url") or course.url,
+            }
+        )
+    return merged
 
 
 def run_deep_event_scan(
@@ -677,30 +755,39 @@ def run_deep_event_scan(
                 f"KI analysiert Kurs {idx}/{len(courses)}: {course.name} "
                 f"({len(docs)} Quellen inkl. Dateien)..."
             )
-            events = _extract_events_with_gemini(client, course, docs, now)
-            src_records = [
-                {
-                    "source_key": d.source_key,
-                    "content_hash": d.content_hash,
-                    "doc_type": d.doc_type,
-                    "title": d.title,
-                    "url": d.url,
-                }
-                for d in docs
-            ]
+            events, succeeded = _extract_events_with_gemini(client, course, docs, now)
+            events = _merge_official_tasks(course, events, store)
+            src_records = (
+                [
+                    {
+                        "source_key": d.source_key,
+                        "content_hash": d.content_hash,
+                        "doc_type": d.doc_type,
+                        "title": d.title,
+                        "url": d.url,
+                    }
+                    for d in docs
+                ]
+                if succeeded
+                else []
+            )
             store.replace_course_events(
                 course_id=course.course_id,
                 events=events,
                 sources=src_records,
                 updated_at=now.isoformat(),
             )
-            total_courses_analyzed += 1
+            if succeeded:
+                total_courses_analyzed += 1
             logger.info(
-                "Kurs '%s': %d Termine aus %d Quellen extrahiert.",
+                "Kurs '%s': %d Termine aus %d Quellen extrahiert (KI ok=%s).",
                 course.name,
                 len(events),
                 len(docs),
+                succeeded,
             )
+            # Gentle pacing to stay cleanly inside Gemini Free-Tier rate limits
+            time.sleep(2.0)
     finally:
         sess.close()
 
