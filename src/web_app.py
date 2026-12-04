@@ -118,6 +118,14 @@ def create_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
     )
+
+    @app.middleware("http")
+    async def disable_static_cache(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, must-revalidate"
+        return response
+
     jobs = JobManager()
 
     if initial_settings.web_dir.exists():

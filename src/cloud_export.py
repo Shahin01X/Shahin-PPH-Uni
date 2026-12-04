@@ -202,9 +202,14 @@ def export_cloud_pwa(
     index_html = index_html.replace('href="/static/', 'href="./')
     index_html = index_html.replace('src="/static/', 'src="./')
     index_html = index_html.replace(
-        '<script src="./app.js"></script>',
-        '<script>window.APP_MODE = "cloud";</script>\n  <script src="./app.js"></script>',
+        '<script src="./app.js?v=4"></script>',
+        '<script>window.APP_MODE = "cloud";</script>\n  <script src="./app.js?v=4"></script>',
     )
+    if 'window.APP_MODE = "cloud"' not in index_html:
+        index_html = index_html.replace(
+            '<script src="./app.js"></script>',
+            '<script>window.APP_MODE = "cloud";</script>\n  <script src="./app.js"></script>',
+        )
     (out_dir / "index.html").write_text(index_html, encoding="utf-8")
     # Prevent GitHub Pages Jekyll from ignoring files
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
