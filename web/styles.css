@@ -910,6 +910,23 @@ a:hover {
   border: 1px solid var(--danger-border);
 }
 
+.email-toggle-btn.is-on {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.email-toggle-btn.is-off {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+}
+
+.fields-muted {
+  opacity: 0.55;
+  transition: opacity 0.2s ease;
+}
+
 /* Logs & Runs Table */
 .table-wrap {
   overflow-x: auto;

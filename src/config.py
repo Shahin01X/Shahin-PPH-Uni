@@ -37,6 +37,7 @@ class Settings:
     gemini_model: str
 
     # Email / SMTP (Gmail)
+    email_enabled: bool
     smtp_host: str
     smtp_port: int
     smtp_user: str
@@ -151,6 +152,9 @@ def load_settings(env_path: Path | None = None, reload_env: bool = False) -> Set
     except ValueError:
         lookback_hours = 48
 
+    email_enabled_raw = os.getenv("EMAIL_ENABLED", "true").strip().lower()
+    email_enabled = email_enabled_raw not in {"false", "0", "no", "off", "aus"}
+
     settings = Settings(
         base_dir=BASE_DIR,
         env_path=target_env,
@@ -166,6 +170,7 @@ def load_settings(env_path: Path | None = None, reload_env: bool = False) -> Set
         moodle_course_filter=course_filter,
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen",
+        email_enabled=email_enabled,
         smtp_host=os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com",
         smtp_port=smtp_port,
         smtp_user=smtp_user,

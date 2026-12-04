@@ -185,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         if not passcode:
             _safe_print("❌ APP_PASSCODE fehlt (bitte als GitHub Secret setzen).")
             return EXIT_ERROR
-        send_mail = (not args.no_email) and settings.is_email_configured
+        send_mail = (not args.no_email) and settings.email_enabled and settings.is_email_configured
         try:
             run_briefing_pipeline(
                 settings=settings,

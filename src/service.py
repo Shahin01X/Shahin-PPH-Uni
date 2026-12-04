@@ -109,7 +109,9 @@ def run_briefing_pipeline(
     html_preview.write_text(briefing.html_body, encoding="utf-8")
 
     email_sent = False
-    if send_email:
+    if send_email and not settings.email_enabled:
+        notify("E-Mail-Versand ist in den Einstellungen deaktiviert – übersprungen.")
+    elif send_email:
         notify(f"Sende E-Mail an {settings.email_to}...")
         try:
             send_briefing_email(settings, briefing)

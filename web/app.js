@@ -6,6 +6,7 @@ const CLOUD_PASSCODE_KEY = "shahin_pph_uni_passcode";
 const state = {
   dashboard: null,
   encryptedBlob: null,
+  emailEnabled: true,
   activeTab: "briefing",
   taskStatusFilter: "open",
   expandedTasks: new Set(),
@@ -118,7 +119,9 @@ function renderStatusAndSetup(data) {
 
   // Setup checklist (only in local mode)
   if (!IS_CLOUD_MODE) {
-    const allReady = st.ai_configured && st.has_saved_profile && st.email_configured;
+    state.emailEnabled = st.email_enabled !== false;
+    updateEmailToggleUI(state.emailEnabled);
+    const allReady = st.ai_configured && st.has_saved_profile && (st.email_configured || !state.emailEnabled);
     $("setupCard").classList.toggle("hidden", allReady);
 
     const toggleStep = (elId, done) => {
@@ -743,9 +746,55 @@ async function triggerScan(sendEmail) {
   }
 }
 
+function updateEmailToggleUI(enabled) {
+  const btn = $("btnToggleEmail");
+  const hint = $("emailToggleHint");
+  const wrap = $("emailFieldsWrap");
+  const scanEmailBtn = $("btnScanEmail");
+  if (btn) {
+    btn.classList.toggle("is-on", enabled);
+    btn.classList.toggle("is-off", !enabled);
+    btn.setAttribute("aria-pressed", String(enabled));
+    btn.textContent = enabled ? "✉️ E-Mails: AN" : "🔕 E-Mails: AUS";
+  }
+  if (hint) {
+    hint.textContent = enabled
+      ? "Automatische E-Mails sind aktiv. Klicke rechts auf den Button, um sie auszuschalten."
+      : "E-Mail-Versand ist ausgeschaltet (lokal & Cloud). Deine Handy-App wird trotzdem weiter aktualisiert.";
+  }
+  if (wrap) {
+    wrap.classList.toggle("fields-muted", !enabled);
+  }
+  if (scanEmailBtn && !IS_CLOUD_MODE) {
+    scanEmailBtn.classList.toggle("hidden", !enabled);
+  }
+}
+
+async function toggleEmailEnabled() {
+  const btn = $("btnToggleEmail");
+  const nextVal = !state.emailEnabled;
+  btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/settings/email-toggle", {
+      method: "POST",
+      body: JSON.stringify({ enabled: nextVal }),
+    });
+    state.emailEnabled = Boolean(res.email_enabled);
+    updateEmailToggleUI(state.emailEnabled);
+    showSettingsFeedback(`${state.emailEnabled ? "✉️" : "🔕"} ${res.message}`, true);
+    await loadDashboard();
+  } catch (err) {
+    showSettingsFeedback(`❌ ${err.message}`, false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function loadSettingsForm() {
   try {
     const s = await apiFetch("/api/settings");
+    state.emailEnabled = s.email_enabled !== false;
+    updateEmailToggleUI(state.emailEnabled);
     $("inputGeminiKey").value = "";
     $("inputSmtpPass").value = "";
     $("badgeGeminiStatus").textContent = s.ai_configured
@@ -875,6 +924,7 @@ function bindEvents() {
   });
 
   $("settingsForm").addEventListener("submit", saveSettings);
+  $("btnToggleEmail").addEventListener("click", toggleEmailEnabled);
   $("btnTestEmail").addEventListener("click", sendTestEmail);
   $("btnRefreshLogs").addEventListener("click", loadLogs);
 }

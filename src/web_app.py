@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -41,6 +45,7 @@ class SettingsUpdateRequest(BaseModel):
     gemini_api_key: str | None = None
     gemini_model: str | None = None
     moodle_course_filter: str | None = None
+    email_enabled: bool | None = None
     smtp_host: str | None = None
     smtp_port: int | None = None
     smtp_user: str | None = None
@@ -48,6 +53,43 @@ class SettingsUpdateRequest(BaseModel):
     email_from: str | None = None
     email_to: str | None = None
     lookback_hours: int | None = None
+
+
+class EmailToggleRequest(BaseModel):
+    enabled: bool
+
+
+def _find_gh_exe() -> str | None:
+    found = shutil.which("gh")
+    if found:
+        return found
+    local_app = os.getenv("LOCALAPPDATA", "")
+    if local_app:
+        candidates = list(Path(local_app).glob("Microsoft/WinGet/Packages/*GitHub.cli*/**/gh.exe"))
+        if candidates:
+            return str(candidates[0])
+    return None
+
+
+def _sync_github_email_enabled(enabled: bool) -> bool:
+    """Best-effort sync of EMAIL_ENABLED repository variable on GitHub Actions."""
+    gh_exe = _find_gh_exe()
+    if not gh_exe:
+        return False
+    repo = os.getenv("GITHUB_REPO", "Shahin01X/Shahin-PPH-Uni").strip()
+    try:
+        proc = subprocess.run(
+            [gh_exe, "variable", "set", "EMAIL_ENABLED", "--repo", repo, "--body", "true" if enabled else "false"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            logger.info("GitHub Cloud Variable EMAIL_ENABLED=%s synchronisiert.", enabled)
+            return True
+    except Exception as exc:
+        logger.debug("GitHub EMAIL_ENABLED Sync übersprungen: %s", exc)
+    return False
 
 
 def _mask_secret(value: str, placeholder_prefix: str = "") -> str:
@@ -131,6 +173,7 @@ def create_app() -> FastAPI:
             "status": {
                 "ai_configured": settings.is_ai_configured,
                 "email_configured": settings.is_email_configured,
+                "email_enabled": settings.email_enabled,
                 "has_saved_profile": settings.has_saved_profile,
                 "has_saved_credentials": settings.has_saved_credentials,
                 "session_expired": session_expired,
@@ -311,6 +354,7 @@ def create_app() -> FastAPI:
                 "smtp_port": s.smtp_port,
                 "smtp_user": "" if s.smtp_user == "deine.gmail@gmail.com" else s.smtp_user,
                 "email_configured": s.is_email_configured,
+                "email_enabled": s.email_enabled,
                 "smtp_app_password_masked": (
                     "" if "xxxx" in s.smtp_app_password.lower() else _mask_secret(s.smtp_app_password)
                 ),
@@ -329,6 +373,8 @@ def create_app() -> FastAPI:
             updates["GEMINI_MODEL"] = req.gemini_model.strip()
         if req.moodle_course_filter in {"inprogress", "all", "favourites"}:
             updates["MOODLE_COURSE_FILTER"] = req.moodle_course_filter
+        if req.email_enabled is not None:
+            updates["EMAIL_ENABLED"] = "true" if req.email_enabled else "false"
         if req.smtp_host is not None and req.smtp_host.strip():
             updates["SMTP_HOST"] = req.smtp_host.strip()
         if req.smtp_port is not None and 1 <= req.smtp_port <= 65535:
@@ -347,6 +393,8 @@ def create_app() -> FastAPI:
             updates["LOOKBACK_HOURS"] = str(req.lookback_hours)
 
         saved = save_env_updates(updates)
+        if req.email_enabled is not None:
+            _sync_github_email_enabled(req.email_enabled)
         logger.info("Einstellungen über Web-UI aktualisiert (%s).", ", ".join(updates.keys()))
         return JSONResponse(
             {
@@ -354,6 +402,26 @@ def create_app() -> FastAPI:
                 "message": "Einstellungen gespeichert.",
                 "ai_configured": saved.is_ai_configured,
                 "email_configured": saved.is_email_configured,
+                "email_enabled": saved.email_enabled,
+            }
+        )
+
+    @app.post("/api/settings/email-toggle")
+    def toggle_email_api(req: EmailToggleRequest) -> JSONResponse:
+        saved = save_env_updates({"EMAIL_ENABLED": "true" if req.enabled else "false"})
+        cloud_synced = _sync_github_email_enabled(req.enabled)
+        scope = "lokal & Cloud" if cloud_synced else "lokal"
+        msg = (
+            f"E-Mail-Versand aktiviert ({scope})."
+            if saved.email_enabled
+            else f"E-Mail-Versand ausgeschaltet ({scope}) – deine Handy-App aktualisiert sich trotzdem weiter."
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "email_enabled": saved.email_enabled,
+                "cloud_synced": cloud_synced,
+                "message": msg,
             }
         )
 

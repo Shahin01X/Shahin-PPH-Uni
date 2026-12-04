@@ -238,8 +238,17 @@
             </div>
           </div>
 
-          <div class="card">
-            <h3>✉️ E-Mail-Versand (Gmail SMTP)</h3>
+          <div class="card" id="emailSettingsCard">
+            <div class="card-header">
+              <h3>✉️ E-Mail-Versand (Gmail SMTP)</h3>
+              <button type="button" id="btnToggleEmail" class="btn btn-sm email-toggle-btn is-on" aria-pressed="true">
+                ✉️ E-Mails: AN
+              </button>
+            </div>
+            <p id="emailToggleHint" class="meta-text" style="margin:-6px 0 14px;">
+              Automatische E-Mails sind aktiv. Klicke oben rechts auf den Button, um sie auszuschalten.
+            </p>
+            <div id="emailFieldsWrap">
             <div class="form-field">
               <label for="inputEmailTo">Empfänger-Adresse (Uni-Mail)</label>
               <input id="inputEmailTo" type="email" class="text-input full" placeholder="Shahin.Roushanzamir@pph-augustinum.at" />
@@ -265,6 +274,7 @@
                 <label for="inputSmtpPort">Port</label>
                 <input id="inputSmtpPort" type="number" class="text-input full" value="587" />
               </div>
+            </div>
             </div>
 
             <div class="form-actions">

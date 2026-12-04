@@ -68,6 +68,7 @@ jobs:
           SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
           EMAIL_FROM: ${{ secrets.SMTP_USER }}
           EMAIL_TO: ${{ secrets.EMAIL_TO || 'Shahin.Roushanzamir@pph-augustinum.at' }}
+          EMAIL_ENABLED: ${{ vars.EMAIL_ENABLED || 'true' }}
           MOODLE_BASE_URL: "https://lms.pph-augustinum.at"
           MOODLE_COURSE_FILTER: "inprogress"
           GEMINI_MODEL: "gemini-3.5-flash-lite"
