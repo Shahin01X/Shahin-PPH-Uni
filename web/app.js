@@ -584,6 +584,7 @@ function categoryClass(cat) {
   const c = (cat || "").toLowerCase();
   if (c.includes("prüfung") || c.includes("pruefung")) return "cat-pruefung";
   if (c.includes("abgabe")) return "cat-abgabe";
+  if (c.includes("arbeitsauftrag")) return "cat-arbeitsauftrag";
   if (c.includes("präsentation") || c.includes("praesentation")) return "cat-praesentation";
   if (c.includes("hospitation") || c.includes("anmeldung")) return "cat-hospitation";
   return "cat-einheit";
@@ -593,6 +594,7 @@ function categoryIcon(cat) {
   const c = (cat || "").toLowerCase();
   if (c.includes("prüfung") || c.includes("pruefung")) return "🔴";
   if (c.includes("abgabe")) return "📝";
+  if (c.includes("arbeitsauftrag")) return "🛠️";
   if (c.includes("präsentation") || c.includes("praesentation")) return "🎤";
   if (c.includes("anmeldung")) return "📌";
   if (c.includes("hospitation")) return "🏫";
@@ -682,12 +684,19 @@ function getUnifiedFilteredEvents() {
     if (mode === "submissions") {
       if (hidePast && isPast) return false;
       const cat = (ev.category || "").toLowerCase();
-      if (!cat.includes("abgabe")) return false;
+      if (!cat.includes("abgabe") && !cat.includes("arbeitsauftrag")) return false;
     }
     if (mode === "other") {
       if (hidePast && isPast) return false;
       const cat = (ev.category || "").toLowerCase();
-      if (cat.includes("prüfung") || cat.includes("pruefung") || cat.includes("abgabe")) return false;
+      if (
+        cat.includes("prüfung") ||
+        cat.includes("pruefung") ||
+        cat.includes("abgabe") ||
+        cat.includes("arbeitsauftrag")
+      ) {
+        return false;
+      }
     }
     return true;
   });
@@ -834,6 +843,19 @@ function renderCalendarView(filteredEvents) {
     }</p>`;
   }
 
+  const undatedEvents = filteredEvents.filter((ev) => !ev.date_iso || ev.date_iso.length < 10);
+  const undatedSectionHtml = undatedEvents.length
+    ? `
+      <div class="calendar-day-detail">
+        <div class="card-header">
+          <h3>📌 Arbeitsaufträge ohne festes Kalenderdatum (${undatedEvents.length})</h3>
+        </div>
+        <div class="events-month-group">
+          ${undatedEvents.map((ev) => renderEventCardHtml(ev, "📌", "AUFTRAG", "", false)).join("")}
+        </div>
+      </div>`
+    : "";
+
   shell.innerHTML = `
     <div class="calendar-card">
       <div class="calendar-header">
@@ -861,6 +883,7 @@ function renderCalendarView(filteredEvents) {
       <div class="calendar-legend">
         <span class="legend-item"><span class="cal-dot cat-pruefung"></span> Prüfung</span>
         <span class="legend-item"><span class="cal-dot cat-abgabe"></span> Abgabe</span>
+        <span class="legend-item"><span class="cal-dot cat-arbeitsauftrag"></span> Arbeitsauftrag</span>
         <span class="legend-item"><span class="cal-dot cat-praesentation"></span> Präsentation</span>
         <span class="legend-item"><span class="cal-dot cat-hospitation"></span> Anmeldung / Hospitation</span>
         <span class="legend-item"><span class="cal-dot"></span> Sondertermin</span>
@@ -877,7 +900,8 @@ function renderCalendarView(filteredEvents) {
         }
       </div>
       ${detailCardsHtml}
-    </div>`;
+    </div>
+    ${undatedSectionHtml}`;
 }
 
 function shiftCalendarMonth(delta) {
@@ -954,12 +978,14 @@ function applyEventFilters() {
     return;
   }
 
-  // Group chronologically by month ("Dezember 2026", "Jänner 2027", "Ohne genaues Datum")
+  // Group chronologically by month, keeping undated Arbeitsaufträge prominently at the top
+  const UNDATED_GROUP = "📌 Arbeitsaufträge ohne festes Datum (zu erledigen)";
+  const undatedEntries = [];
   const groups = new Map();
   for (const ev of filtered) {
-    let groupLabel = "Ohne genaues Datum / Flexibel";
-    let dayNum = "–";
-    let monthShort = "TBD";
+    let groupLabel = UNDATED_GROUP;
+    let dayNum = "📌";
+    let monthShort = "AUFTRAG";
     let weekday = "";
     let isPast = false;
 
@@ -973,11 +999,23 @@ function applyEventFilters() {
         isPast = d < today;
       }
     }
-    if (!groups.has(groupLabel)) groups.set(groupLabel, []);
-    groups.get(groupLabel).push({ ev, dayNum, monthShort, weekday, isPast });
+    if (groupLabel === UNDATED_GROUP) {
+      undatedEntries.push({ ev, dayNum, monthShort, weekday, isPast });
+    } else {
+      if (!groups.has(groupLabel)) groups.set(groupLabel, []);
+      groups.get(groupLabel).push({ ev, dayNum, monthShort, weekday, isPast });
+    }
   }
 
   let html = "";
+  if (undatedEntries.length) {
+    html += `<div class="events-month-group">`;
+    html += `<div class="events-month-heading">${escapeHtml(UNDATED_GROUP)} (${undatedEntries.length})</div>`;
+    for (const { ev, dayNum, monthShort, weekday, isPast } of undatedEntries) {
+      html += renderEventCardHtml(ev, dayNum, monthShort, weekday, isPast);
+    }
+    html += `</div>`;
+  }
   for (const [monthTitle, entries] of groups.entries()) {
     html += `<div class="events-month-group">`;
     html += `<div class="events-month-heading">${escapeHtml(monthTitle)} (${entries.length})</div>`;

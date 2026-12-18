@@ -902,6 +902,40 @@ class MoodleScraper:
             except Exception as exc:
                 logger.debug("Statusprüfung für '%s' übersprungen: %s", task.title, exc)
 
+    @staticmethod
+    def _discover_hidden_tile_urls(
+        soup: BeautifulSoup, course_id: str, base_url: str
+    ) -> list[tuple[str, str]]:
+        """Discover hidden section URLs in Moodle format-tiles / format-grid courses.
+
+        In `format-tiles`, `course/view.php?id=<cid>` only renders Section 0; each tile
+        is loaded separately via `course/section.php?id=<sec_id>` or
+        `course/view.php?id=<cid>&section=<num>`.
+        """
+        tiles: list[tuple[str, str]] = []  # (tile_title, tile_url)
+        seen_sections: set[str] = {"0"}
+        seen_urls: set[str] = set()
+
+        for el in soup.select("a.tile-link[data-section], li.tile[data-section]"):
+            sec_num = (el.get("data-section") or "").strip()
+            if not sec_num or sec_num in seen_sections:
+                continue
+            link_el = el if el.name == "a" else el.select_one("a[href*='course/section.php'], a.tile-link, a[href*='section=']")
+            href = (link_el.get("href") if link_el else "") or ""
+            if href and ("course/section.php" in href or "section=" in href):
+                tile_url = urljoin(base_url, href)
+            else:
+                tile_url = f"{base_url}/course/view.php?id={course_id}&section={sec_num}"
+
+            title_el = el.select_one(".tile-text, h3, .sectionname") or link_el or el
+            tile_title = _clean_text(title_el.get_text(" ", strip=True)) or f"Abschnitt {sec_num}"
+            seen_sections.add(sec_num)
+            if tile_url not in seen_urls:
+                seen_urls.add(tile_url)
+                tiles.append((tile_title, tile_url))
+
+        return tiles
+
     def _scan_course(
         self,
         page: Page,
@@ -909,7 +943,7 @@ class MoodleScraper:
         now: datetime,
         existing_task_keys: set[str],
     ) -> tuple[list[MoodleMaterial], list[MoodleAnnouncement], list[MoodleTask]]:
-        """Scan an active course for materials, forum announcements, and inline deadlines."""
+        """Scan an active course (including hidden format-tiles sections) for materials, forums, and inline deadlines."""
         materials: list[MoodleMaterial] = []
         announcements: list[MoodleAnnouncement] = []
         extra_tasks: list[MoodleTask] = []
@@ -927,122 +961,146 @@ class MoodleScraper:
                 "Bitte Session neu anmelden (Moodle-Login-Seite beim Kurs-Scan erkannt)."
             )
 
-        soup = BeautifulSoup(page.content(), "html.parser")
+        main_soup = BeautifulSoup(page.content(), "html.parser")
         tz = self.settings.tz
-
-        sections = soup.select("li.section.main, section.course-section, .course-content .section")
-        if not sections:
-            sections = [soup]
-
         seen_cmids: set[str] = set()
 
-        for section in sections:
-            sec_title_el = section.select_one(".sectionname, h3.section-title, h2, h3")
-            section_name = (
-                _clean_text(sec_title_el.get_text(" ", strip=True))
-                if sec_title_el
-                else "Allgemein"
+        soups_to_parse: list[tuple[str, BeautifulSoup]] = [("", main_soup)]
+        hidden_tiles = self._discover_hidden_tile_urls(
+            main_soup, course.course_id, self.settings.moodle_base_url
+        )
+        if hidden_tiles:
+            logger.info(
+                "Kurs '%s' nutzt Kachelformat – lade %d versteckte Kacheln...",
+                course.name,
+                len(hidden_tiles),
             )
+            for tile_title, tile_url in hidden_tiles:
+                try:
+                    page.goto(tile_url, wait_until="domcontentloaded", timeout=18_000)
+                    page.wait_for_timeout(300)
+                    if not self._is_logged_in(page):
+                        raise SessionExpiredError(
+                            "Bitte Session neu anmelden (Session während Kachel-Scan abgelaufen)."
+                        )
+                    soups_to_parse.append((tile_title, BeautifulSoup(page.content(), "html.parser")))
+                except SessionExpiredError:
+                    raise
+                except Exception as exc:
+                    logger.debug("Kachel '%s' (%s) nicht ladbar: %s", tile_title, course.name, exc)
 
-            for act in section.select("li.activity, .activity-wrapper"):
-                act_id = act.get("id") or act.get("data-id") or ""
-                cmid = act_id.replace("module-", "").strip()
+        for fallback_sec_name, soup in soups_to_parse:
+            sections = soup.select("li.section.main, section.course-section, .course-content .section")
+            if not sections:
+                sections = [soup]
 
-                link_el = act.select_one("a.aalink, .activityname a, a[href*='/mod/']")
-                href = link_el.get("href") if link_el else ""
-                full_url = urljoin(self.settings.moodle_base_url, href) if href else ""
-                if not cmid and full_url:
-                    cmid = _extract_query_id(full_url, "id")
-                if not cmid or cmid in seen_cmids:
-                    continue
-                seen_cmids.add(cmid)
-
-                # Determine Moodle module type from CSS classes or URL
-                classes = act.get("class") or []
-                modtype = ""
-                for cls in classes:
-                    if cls.startswith("modtype_"):
-                        modtype = cls.replace("modtype_", "").strip()
-                        break
-                if not modtype and "/mod/" in full_url:
-                    m = re.search(r"/mod/([a-z0-9_]+)/", full_url)
-                    if m:
-                        modtype = m.group(1)
-
-                # Extract clean title (remove Moodle's hidden screenreader " Aufgabe" / " Datei" suffixes)
-                title_el = act.select_one(".instancename") or link_el
-                if title_el:
-                    title_clone = BeautifulSoup(str(title_el), "html.parser")
-                    for sr in title_clone.select(".accesshide, .sr-only"):
-                        sr.decompose()
-                    title = _clean_text(title_clone.get_text(" ", strip=True))
-                else:
-                    title = ""
-
-                if not title or modtype == "label":
-                    continue
-
-                resource_label = MODTYPE_LABELS.get(modtype, modtype or "Aktivität")
-
-                # Track course materials & activities for "Neu in Moodle" diffing
-                materials.append(
-                    MoodleMaterial(
-                        material_key=f"mat:{course.course_id}:{cmid}",
-                        course_id=course.course_id,
-                        course_name=course.name,
-                        section_name=section_name,
-                        title=title,
-                        resource_type=resource_label,
-                        url=full_url,
-                    )
+            for section in sections:
+                sec_title_el = section.select_one(".sectionname, h3.section-title, h2, h3")
+                section_name = (
+                    _clean_text(sec_title_el.get_text(" ", strip=True))
+                    if sec_title_el
+                    else (fallback_sec_name or "Allgemein")
                 )
 
-                # Collect forums for checking recent announcements/posts
-                if modtype == "forum" and full_url:
-                    title_low = title.lower()
-                    is_news = any(
-                        kw in title_low
-                        for kw in ("ankündigung", "nachricht", "announcement", "news", "aktuell")
-                    )
-                    forum_links.append((title, full_url, is_news))
+                for act in section.select("li.activity, .activity-wrapper"):
+                    act_id = act.get("id") or act.get("data-id") or ""
+                    cmid = act_id.replace("module-", "").strip()
 
-                # Also capture Moodle 4.x inline activity due dates if not already in timeline
-                if modtype in {"assign", "quiz", "workshop"}:
-                    dates_el = act.select_one(".activity-dates, [data-region='activity-dates']")
-                    if dates_el:
-                        dates_text = _clean_text(dates_el.get_text(" ", strip=True))
-                        due_match = re.search(
-                            r"(?:fällig|due|schließt|closes)\s*:?\s*(.+?)(?:$|\s+(?:geöffnet|opened|erledigt))",
-                            dates_text,
-                            re.IGNORECASE,
+                    link_el = act.select_one("a.aalink, .activityname a, a[href*='/mod/']")
+                    href = link_el.get("href") if link_el else ""
+                    full_url = urljoin(self.settings.moodle_base_url, href) if href else ""
+                    if not cmid and full_url:
+                        cmid = _extract_query_id(full_url, "id")
+                    if not cmid or cmid in seen_cmids:
+                        continue
+                    seen_cmids.add(cmid)
+
+                    # Determine Moodle module type from CSS classes or URL
+                    classes = act.get("class") or []
+                    modtype = ""
+                    for cls in classes:
+                        if cls.startswith("modtype_"):
+                            modtype = cls.replace("modtype_", "").strip()
+                            break
+                    if not modtype and "/mod/" in full_url:
+                        m = re.search(r"/mod/([a-z0-9_]+)/", full_url)
+                        if m:
+                            modtype = m.group(1)
+
+                    # Extract clean title (remove Moodle's hidden screenreader " Aufgabe" / " Datei" suffixes)
+                    title_el = act.select_one(".instancename") or link_el
+                    if title_el:
+                        title_clone = BeautifulSoup(str(title_el), "html.parser")
+                        for sr in title_clone.select(".accesshide, .sr-only"):
+                            sr.decompose()
+                        title = _clean_text(title_clone.get_text(" ", strip=True))
+                    else:
+                        title = ""
+
+                    if not title or modtype == "label":
+                        continue
+
+                    resource_label = MODTYPE_LABELS.get(modtype, modtype or "Aktivität")
+
+                    # Track course materials & activities for "Neu in Moodle" diffing
+                    materials.append(
+                        MoodleMaterial(
+                            material_key=f"mat:{course.course_id}:{cmid}",
+                            course_id=course.course_id,
+                            course_name=course.name,
+                            section_name=section_name,
+                            title=title,
+                            resource_type=resource_label,
+                            url=full_url,
                         )
-                        if due_match:
-                            due_dt = parse_moodle_datetime(due_match.group(1), tz, now)
-                            if due_dt and due_dt >= (now - timedelta(days=2)):
-                                task_key = f"task:{modtype}:{cmid}"
-                                if task_key not in existing_task_keys:
-                                    # Check inline completion badge if present
-                                    act_text_low = act.get_text(" ", strip=True).lower()
-                                    status = "Offen"
-                                    if "erledigt" in act_text_low or "abgegeben" in act_text_low:
-                                        status = "Abgegeben"
-                                    elif due_dt < now:
-                                        status = "Überfällig"
-                                    extra_tasks.append(
-                                        MoodleTask(
-                                            task_key=task_key,
-                                            course_id=course.course_id,
-                                            course_name=course.name,
-                                            title=title,
-                                            activity_type=resource_label,
-                                            due_at=due_dt.isoformat(),
-                                            due_label=format_dt_de(due_dt),
-                                            status=status,
-                                            url=full_url,
-                                            source="course_page",
+                    )
+
+                    # Collect forums for checking recent announcements/posts
+                    if modtype == "forum" and full_url:
+                        title_low = title.lower()
+                        is_news = any(
+                            kw in title_low
+                            for kw in ("ankündigung", "nachricht", "announcement", "news", "aktuell")
+                        )
+                        forum_links.append((title, full_url, is_news))
+
+                    # Also capture Moodle 4.x inline activity due dates if not already in timeline
+                    if modtype in {"assign", "quiz", "workshop"}:
+                        dates_el = act.select_one(".activity-dates, [data-region='activity-dates']")
+                        if dates_el:
+                            dates_text = _clean_text(dates_el.get_text(" ", strip=True))
+                            due_match = re.search(
+                                r"(?:fällig|due|schließt|closes)\s*:?\s*(.+?)(?:$|\s+(?:geöffnet|opened|erledigt))",
+                                dates_text,
+                                re.IGNORECASE,
+                            )
+                            if due_match:
+                                due_dt = parse_moodle_datetime(due_match.group(1), tz, now)
+                                if due_dt and due_dt >= (now - timedelta(days=2)):
+                                    task_key = f"task:{modtype}:{cmid}"
+                                    if task_key not in existing_task_keys:
+                                        # Check inline completion badge if present (ignore "Als erledigt kennzeichnen" button!)
+                                        act_text_low = act.get_text(" ", strip=True).lower().replace("als erledigt kennzeichnen", "")
+                                        status = "Offen"
+                                        if "abgegeben" in act_text_low or re.search(r"\berledigt\b", act_text_low):
+                                            status = "Abgegeben"
+                                        elif due_dt < now:
+                                            status = "Überfällig"
+                                        extra_tasks.append(
+                                            MoodleTask(
+                                                task_key=task_key,
+                                                course_id=course.course_id,
+                                                course_name=course.name,
+                                                title=title,
+                                                activity_type=resource_label,
+                                                due_at=due_dt.isoformat(),
+                                                due_label=format_dt_de(due_dt),
+                                                status=status,
+                                                url=full_url,
+                                                source="course_page",
+                                            )
                                         )
-                                    )
-                                    existing_task_keys.add(task_key)
+                                        existing_task_keys.add(task_key)
 
         # Sort forums so Announcement/News forums are always scanned first; cap at 3 per course
         forum_links.sort(key=lambda item: (not item[2], item[0]))

@@ -45,43 +45,50 @@ EVENT_EXTRACTION_MODELS: tuple[str, ...] = (
 )
 
 EVENT_SYSTEM_INSTRUCTION = """Du bist ein extrem gründlicher Studien-Assistent an der PPH Augustinum.
-Du erhältst sämtliche Inhalte eines einzelnen Moodle-Kurses: Kursseite, Textboxen, Textseiten, Foren-Ankündigungen, Aufgaben sowie extrahierte Texte aus hochgeladenen Excel-, PDF-, Word- und PowerPoint-Dateien.
+Du erhältst sämtliche Inhalte eines einzelnen Moodle-Kurses: Kursseite, Kacheln (Unterabschnitte), Textboxen ([Hinweis]), Textseiten, Foren-Ankündigungen, Aufgaben sowie extrahierte Texte aus hochgeladenen Excel-, PDF-, Word- und PowerPoint-Dateien.
 
 Deine Aufgabe:
-Extrahiere AUSSCHLIESSLICH konkrete To-dos, Fristen und wichtige Leistungs-/Sondertermine, die man zu Hause erledigen, vorbereiten oder wahrnehmen muss (ab Oktober 2026 bis Ende 2027):
-- Prüfungen, Klausuren, Tests, Oral Exams, Reflexionsgespräche
-- Abgaben, Hausübungen, Arbeitsaufträge, Reflexionen, Formulare
-- Präsentationen & Referate
-- Anmeldefristen (z.B. für Veranstaltungen oder Prüfungen)
-- Hospitationen oder verpflichtende Sondertage mit eigener Vorbereitung
+Extrahiere ALLE konkreten To-dos, Fristen, Leistungs-/Sondertermine UND informellen Arbeitsaufträge, die man zu Hause erledigen, vorbereiten oder mitbringen muss (Studienjahr 2026/27):
+1. Prüfungen, Klausuren, Tests, Oral Exams, Reflexionsgespräche
+2. Offizielle Abgaben & Fristen (Moodle-Abgaben, Formulare, Uploads)
+3. INFORMELLE ARBEITSAUFTRÄGE & HAUSÜBUNGEN (SEHR WICHTIG!):
+   Lies jede Textbox ([Hinweis]), jede Kachel, jede Seite, jedes Forum und jedes Dokument extrem genau!
+   Oft schreiben Lehrende Arbeitsaufträge einfach frei in den Text OHNE offiziellen Moodle-Abgabebutton und OHNE konkretes Kalenderdatum – z.B.:
+   - „INFOS zur 3. Übungseinheit (virtuell): Suchen Sie sich drei Bilderbücher/Videos aus, erfüllen Sie diese Aufgabenstellungen und bringen Sie diese zur nächsten Übungseinheit mit.“
+   - „Workload-Aufgaben im PDF bearbeiten / Lerntagebuch laufend führen / Artikel lesen und Notizen mitbringen / Skizzen vorbereiten.“
+   Solche informellen Aufgaben MÜSSEN zwingend als Kategorie `"Arbeitsauftrag"` extrahiert werden – auch wenn kein festes Datum dabeisteht!
+4. Präsentationen & Referate
+5. Anmeldefristen (z.B. für Veranstaltungen, Gruppen oder Prüfungen)
+6. Hospitationen oder verpflichtende Sondertage mit eigener Vorbereitung
 
 EXTREM WICHTIG – STRIKT WEGLASSEN (steht bereits im Stundenplan auf Uniclo):
-- KEINE regulären Vorlesungen (VO), VUs, Seminare (SE), Übungen (UE), Proseminare!
-- KEINE normalen LV-Einheiten oder Blöcke wie „1. Einheit“, „2. Einheit“, „Block 1“, „Block 2“, „Termin 1“!
-- KEINE regulären Sprechstunden oder Nachbesprechungen ohne eigene Hausaufgabe/Abgabe!
+- KEINE reinen Vorlesungs-, VU-, Seminar-, Übungs- oder Blocktermine OHNE eigene Hausaufgabe/Arbeitsauftrag (z.B. bloß „VO 1 am 15.10.“, „3. Einheit (05.11.)“, „Block 2“)!
+  ABER: Wenn bei einer Einheit ein konkreter Arbeitsauftrag / eine virtuelle Aufgabenstellung / etwas Mitbringen-Müssen steht (z.B. „INFOS zur 3. Übungseinheit (virtuell): 3 Bilderbücher aussuchen & Aufgabenstellung erfüllen“), dann EXTRAHIERE diesen Arbeitsauftrag unbedingt!
+- KEINE regulären Sprechstunden ohne eigene Hausaufgabe/Abgabe!
 - KEINE bereits als „Bereits abgegeben“ markierten Aufgaben!
+- KEINE bloßen Literaturlisten, Weblinks oder allgemeinen Modulbeschreibungen ohne konkrete Handlungsaufforderung an Studierende!
 
 Gib AUSSCHLIESSLICH ein gültiges JSON-Array zurück (kein Markdown, kein Text davor oder danach).
 Jedes Objekt im Array hat exakt diese Felder:
 {
-  "title": "Kurzer, klarer Name (Was ist zu erledigen/vorzubereiten? z.B. 'Prüfung Linguistische Grundlagen (Termin 1)', 'Abgabe Gesamtreflexion', 'Reflexionsgespräche (Gruppe P1c2)')",
-  "category": "Prüfung" | "Abgabe" | "Präsentation" | "Anmeldung" | "Hospitation" | "Termin",
-  "date_iso": "YYYY-MM-DD" oder "YYYY-MM-DDTHH:MM" (exaktes Datum für die Sortierung, oder null falls nur vage wie 'Ende Jänner'),
-  "date_label": "Lesbares deutsches Datum, z.B. 'Mi, 20.01.2027' oder 'Fr, 18.12.2026'",
+  "title": "Kurzer, klarer Name (Was ist zu erledigen/vorzubereiten? z.B. 'Arbeitsauftrag 3. Übungseinheit (virtuell): 3 Bilderbücher/Videos', 'WORKLOADABGABE', 'Reflexionsgespräche (Gruppe P1c2)')",
+  "category": "Prüfung" | "Abgabe" | "Arbeitsauftrag" | "Präsentation" | "Anmeldung" | "Hospitation" | "Termin",
+  "date_iso": "YYYY-MM-DD" oder "YYYY-MM-DDTHH:MM" (exaktes Datum für die Sortierung, oder null falls kein konkretes Kalenderdatum angegeben ist),
+  "date_label": "Lesbares deutsches Datum (z.B. 'So, 31.01.2027') ODER klare relative Zeitangabe bei Arbeitsaufträgen ohne Datum (z.B. 'Bis zur nächsten Übungseinheit', 'Zur 3. Übungseinheit (virtuell)', 'Laufend im Semester')",
   "time_label": "Uhrzeit falls angegeben, z.B. '09:15 Uhr' oder 'Bis 23:59 Uhr', sonst ''",
   "location": "Raum, Gebäude, Online/Zoom oder Schule falls angegeben, sonst ''",
-  "what_i_need": "Konkrete Angaben, was man zu Hause vorbereiten/erledigen/mitbringen muss (Dateien, Formatvorgaben, Bücher, Lektüre, Laptop, Ausdrucke). Falls nichts Spezielles steht: 'Keine besonderen Unterlagen angegeben.'",
-  "description": "1–2 kurze Sätze, worum es geht.",
-  "source_name": "Exakter Name des Dokuments / der Seite, in der der Termin gefunden wurde",
+  "what_i_need": "Konkrete, vollständige Angaben, was genau zu Hause zu erledigen, vorzubereiten oder mitzubringen ist (z.B. wie viele Videos/Bücher, welche Fragen/Aufgabenstellungen, Dateien, Formatvorgaben, Ausdrucke). Falls nichts Spezielles steht: 'Keine besonderen Unterlagen angegeben.'",
+  "description": "1–2 kurze, präzise Sätze, worum es geht.",
+  "source_name": "Exakter Name der Kachel, Seite oder Datei, in der der Eintrag gefunden wurde",
   "source_url": "Exakte URL der Quelle aus den übergebenen Dokumenten"
 }
 
 WEITERE REGELN:
 1. IGNORIERE historische Jahreszahlen aus Literaturverzeichnissen, Quellenangaben, Büchern oder Gesetzen (z.B. 1998, 2015, 2022, 2024)!
 2. Wenn ein Datum nur als Tag.Monat ohne Jahr steht (z.B. '18.12.' oder '20.01.'), ergänze sinnvoll das Studienjahr (Okt–Dez = 2026, Jan–Jul = 2027).
-3. Fasse doppelte Erwähnungen desselben Termins aus mehreren Dateien zu EINEM sauberen Eintrag zusammen und kombiniere dabei alle Hinweise bei `what_i_need`!
-4. Erfinde NIEMALS Termine, Uhrzeiten, Räume oder benötigte Materialien, die nicht in den Quellen stehen.
-5. Wenn in diesem Kurs nur reguläre Vorlesungen und keine eigenen Aufgaben/Prüfungen/Sondertermine vorkommen, gib exakt `[]` zurück.
+3. Fasse doppelte Erwähnungen desselben Termins/Auftrags aus mehreren Dateien zu EINEM sauberen Eintrag zusammen und kombiniere dabei alle Hinweise bei `what_i_need`!
+4. Erfinde NIEMALS Termine, Aufgaben, Uhrzeiten oder Materialien, die nicht in den Quellen stehen.
+5. Wenn in diesem Kurs nur reguläre Vorlesungen und keine eigenen Aufgaben/Arbeitsaufträge/Prüfungen/Sondertermine vorkommen, gib exakt `[]` zurück.
 """
 
 REGULAR_CLASS_RE = re.compile(
@@ -91,7 +98,9 @@ REGULAR_CLASS_RE = re.compile(
 )
 ACTION_KEEP_RE = re.compile(
     r"(?:prüfung|pruefung|klausur|exam|test|quiz|abgabe|frist|präsentation|praesentation|"
-    r"referat|reflexionsgespräch|reflexionsgespraech|anmeldung|hospitation|abzugeben|einreichen)",
+    r"referat|reflexionsgespräch|reflexionsgespraech|anmeldung|hospitation|abzugeben|einreichen|"
+    r"arbeitsauftrag|auftrag|aufgabe|workload|hausübung|hausuebung|mitbringen|vorbereit|"
+    r"lerntagebuch|portfolio|aussuchen|erfüll|erfuell|virtuell)",
     re.IGNORECASE,
 )
 
@@ -99,6 +108,8 @@ ACTION_KEEP_RE = re.compile(
 def is_regular_lecture_event(title: str, category: str) -> bool:
     """Return True if an event looks like a routine timetable lecture/VO/VU/SE/Block."""
     cat_low = (category or "").strip().lower()
+    if cat_low == "arbeitsauftrag":
+        return False
     if cat_low in {"einheit/lv", "vorlesung", "seminar", "vu", "vo"}:
         return not bool(ACTION_KEEP_RE.search(title or ""))
     if REGULAR_CLASS_RE.search(title or "") and not ACTION_KEEP_RE.search(title or ""):
@@ -197,32 +208,40 @@ def _read_bounded(resp: requests.Response) -> bytes:
     return b"".join(chunks)
 
 
-def _crawl_course_documents(
-    sess: requests.Session,
+def _extract_clean_label_text(act_tag: Any) -> str:
+    """Extract readable text from an inline Moodle label/textbox without UI button chrome."""
+    clone = BeautifulSoup(str(act_tag), "html.parser")
+    for noise in clone.select(
+        ".accesshide, .sr-only, .activity-information, .automatic-completion-conditions, "
+        ".activity-actions, .activity-basis .activity-icon, button, input, script, style"
+    ):
+        noise.decompose()
+    txt = _clean(clone.get_text(" ", strip=True))
+    # Strip leftover Moodle 4.x manual-completion text if any
+    txt = re.sub(r"\bAls erledigt kennzeichnen\b", "", txt, flags=re.IGNORECASE).strip()
+    return _clean(txt)
+
+
+def _extract_sections_from_soup(
+    soup: BeautifulSoup,
     base_url: str,
-    course: MoodleCourse,
-    max_files_per_course: int = 35,
-) -> list[ExtractedDocument]:
-    """Download and extract text from ALL course page text, labels, pages, folders, PDFs, Excel, Word, PPTX & forums."""
-    docs: list[ExtractedDocument] = []
-    seen_urls: set[str] = set()
-
-    resp = _safe_get(sess, course.url, timeout=25)
-    if not resp:
-        return docs
-    html = _read_bounded(resp).decode("utf-8", errors="replace")
-    soup = BeautifulSoup(html, "html.parser")
-
-    # 1) Full course page structure: section titles, section summaries, inline labels & activity intros
+    seen_urls: set[str],
+    fallback_section_name: str = "",
+) -> tuple[list[str], list[tuple[str, str, str]]]:
+    """Parse all Moodle sections, inline labels, and activity links from a course or tile HTML page."""
     course_lines: list[str] = []
+    resource_links: list[tuple[str, str, str]] = []  # (modtype, title, url)
+
     sections = soup.select("li.section.main, section.course-section, .course-content .section")
     if not sections:
-        sections = [soup]
+        main_region = soup.select_one("#region-main") or soup
+        sections = [main_region]
 
-    resource_links: list[tuple[str, str, str]] = []  # (modtype, title, url)
+    seen_act_ids: set[str] = set()
+
     for sec in sections:
         sec_title_el = sec.select_one(".sectionname, h3.section-title, h2, h3")
-        sec_title = _clean(sec_title_el.get_text(" ", strip=True)) if sec_title_el else ""
+        sec_title = _clean(sec_title_el.get_text(" ", strip=True)) if sec_title_el else fallback_section_name
         if sec_title:
             course_lines.append(f"\n=== Abschnitt: {sec_title} ===")
 
@@ -233,6 +252,12 @@ def _crawl_course_documents(
                 course_lines.append(stxt)
 
         for act in sec.select("li.activity, .activity-wrapper"):
+            act_id = (act.get("id") or act.get("data-id") or "").strip()
+            if act_id:
+                if act_id in seen_act_ids:
+                    continue
+                seen_act_ids.add(act_id)
+
             classes = act.get("class") or []
             modtype = ""
             for cls in classes:
@@ -248,9 +273,9 @@ def _crawl_course_documents(
                 if m:
                     modtype = m.group(1)
 
-            # Inline labels & descriptions often contain exam dates and material lists!
+            # Inline labels & textboxes often contain informal assignments, exam dates & material lists!
             if modtype == "label" or not full_url:
-                lbl_txt = _clean(act.get_text(" ", strip=True))
+                lbl_txt = _extract_clean_label_text(act)
                 if len(lbl_txt) >= 8:
                     course_lines.append(f"[Hinweis] {lbl_txt}")
                 # Check if label embeds direct pluginfile links (PDF/Excel/Word)
@@ -268,14 +293,16 @@ def _crawl_course_documents(
                 sr.decompose()
             title = _clean(title_clone.get_text(" ", strip=True))
 
-            # Capture inline dates & description shown on course page
+            # Capture inline dates & descriptions shown directly beneath activities on the course page
             act_dates = act.select_one(".activity-dates, [data-region='activity-dates']")
-            act_desc = act.select_one(".contentafterlink, .activity-altcontent")
+            act_desc = act.select_one(".contentafterlink, .activity-altcontent, .activity-description")
             extra_bits = []
             if act_dates:
                 extra_bits.append(_clean(act_dates.get_text(" ", strip=True)))
             if act_desc:
-                extra_bits.append(_clean(act_desc.get_text(" ", strip=True)))
+                desc_txt = _extract_clean_label_text(act_desc)
+                if desc_txt:
+                    extra_bits.append(desc_txt)
             if title:
                 line = f"- {title} ({modtype})"
                 if extra_bits:
@@ -287,6 +314,27 @@ def _crawl_course_documents(
                 if modtype in {"resource", "folder", "page", "assign", "quiz", "forum", "book"}:
                     resource_links.append((modtype, title or modtype, full_url))
 
+    return course_lines, resource_links
+
+
+def _crawl_course_documents(
+    sess: requests.Session,
+    base_url: str,
+    course: MoodleCourse,
+    max_files_per_course: int = 35,
+) -> list[ExtractedDocument]:
+    """Download and extract text from ALL course page text, hidden tiles, labels, pages, books, folders, PDFs, Excel, Word, PPTX & forums."""
+    docs: list[ExtractedDocument] = []
+    seen_urls: set[str] = set()
+
+    resp = _safe_get(sess, course.url, timeout=25)
+    if not resp:
+        return docs
+    html = _read_bounded(resp).decode("utf-8", errors="replace")
+    soup = BeautifulSoup(html, "html.parser")
+
+    # 1) Main course page structure: section titles, summaries, inline labels & activity intros
+    course_lines, resource_links = _extract_sections_from_soup(soup, base_url, seen_urls)
     course_page_text = "\n".join(course_lines).strip()
     if course_page_text:
         docs.append(
@@ -302,6 +350,41 @@ def _crawl_course_documents(
                 content_hash=compute_hash(course_page_text),
             )
         )
+
+    # 1b) Hidden tiles/sections in format-tiles or format-grid courses (e.g. Erfahrungsfeld Farbe, Sachunterricht)
+    hidden_tiles = MoodleScraper._discover_hidden_tile_urls(soup, course.course_id, base_url)
+    if hidden_tiles:
+        logger.info(
+            "Tiefen-Scan '%s': %d versteckte Kacheln gefunden – lade alle Kacheln...",
+            course.name,
+            len(hidden_tiles),
+        )
+        for tile_idx, (tile_title, tile_url) in enumerate(hidden_tiles, start=1):
+            tr = _safe_get(sess, tile_url, timeout=20)
+            if not tr:
+                continue
+            thtml = _read_bounded(tr).decode("utf-8", errors="replace")
+            tsoup = BeautifulSoup(thtml, "html.parser")
+            t_lines, t_links = _extract_sections_from_soup(
+                tsoup, base_url, seen_urls, fallback_section_name=tile_title
+            )
+            resource_links.extend(t_links)
+            tile_text = "\n".join(t_lines).strip()
+            if tile_text:
+                sec_id = _extract_id(tile_url, "id") or _extract_id(tile_url, "section") or str(tile_idx)
+                docs.append(
+                    ExtractedDocument(
+                        source_key=f"course_tile:{course.course_id}:{sec_id}",
+                        course_id=course.course_id,
+                        course_name=course.name,
+                        title=f"Kachel: {tile_title}",
+                        filename=f"kachel_{sec_id}.html",
+                        doc_type="course_page",
+                        url=tile_url,
+                        text=tile_text,
+                        content_hash=compute_hash(tile_text),
+                    )
+                )
 
     # Expand folders & collect all downloadable files + pages + assignments + forums
     download_queue: list[tuple[str, str, str]] = []  # (kind, title, url)
@@ -439,6 +522,46 @@ def _crawl_course_documents(
                         )
                     )
 
+        elif modtype == "book":
+            r = _safe_get(sess, url)
+            if r:
+                bsoup = BeautifulSoup(_read_bounded(r).decode("utf-8", errors="replace"), "html.parser")
+                book_parts: list[str] = []
+                main_el = bsoup.select_one("#region-main .book_content, #region-main .generalbox, #region-main")
+                if main_el:
+                    btxt = _clean(main_el.get_text("\n", strip=True))
+                    if btxt:
+                        book_parts.append(btxt)
+                chapter_links: list[str] = []
+                for ch_a in bsoup.select(".book_toc_numbered a[href*='chapterid='], .book_toc_bullets a[href*='chapterid='], a[href*='mod/book/view.php'][href*='chapterid=']"):
+                    ch_url = urljoin(base_url, ch_a.get("href") or "")
+                    if ch_url and ch_url not in chapter_links and ch_url != url:
+                        chapter_links.append(ch_url)
+                for ch_url in chapter_links[:8]:
+                    cr = _safe_get(sess, ch_url, timeout=15)
+                    if cr:
+                        csoup = BeautifulSoup(_read_bounded(cr).decode("utf-8", errors="replace"), "html.parser")
+                        c_el = csoup.select_one("#region-main .book_content, #region-main .generalbox")
+                        if c_el:
+                            ctxt = _clean(c_el.get_text("\n", strip=True))
+                            if ctxt:
+                                book_parts.append(ctxt)
+                full_book = "\n\n---\n\n".join(book_parts)
+                if full_book:
+                    docs.append(
+                        ExtractedDocument(
+                            source_key=f"book:{course.course_id}:{_extract_id(url) or compute_hash(url)}",
+                            course_id=course.course_id,
+                            course_name=course.name,
+                            title=f"Buch: {title}",
+                            filename=f"{title}.html",
+                            doc_type="page",
+                            url=url,
+                            text=full_book,
+                            content_hash=compute_hash(full_book),
+                        )
+                    )
+
         elif modtype in {"resource", "pluginfile"}:
             download_queue.append((modtype, title, url))
 
@@ -559,11 +682,18 @@ def _extract_events_with_gemini(
 
     packed_docs: list[dict[str, str]] = []
     total_chars = 0
-    per_doc_cap = 4000 if len(ordered_docs) <= 10 else 2800
-    max_total_chars = 28_000
+    default_doc_cap = 3400 if len(ordered_docs) <= 10 else 2400
+    max_total_chars = 32_000
 
     for doc in ordered_docs:
-        compact = compact_for_event_extraction(doc.text, max_chars=per_doc_cap)
+        # Never prematurely cut inline course pages/tiles, assignments, pages, or forums
+        if doc.doc_type == "course_page":
+            doc_cap = 9000
+        elif doc.doc_type in {"assign", "page", "forum"}:
+            doc_cap = 4500
+        else:
+            doc_cap = default_doc_cap
+        compact = compact_for_event_extraction(doc.text, max_chars=doc_cap)
         if not compact.strip():
             continue
         if total_chars + len(compact) > max_total_chars:
@@ -588,7 +718,8 @@ def _extract_events_with_gemini(
         f"Heutiges Datum: {now.strftime('%d.%m.%Y')} (Studienjahr 2026/27).\n"
         f"Fach: {course.name}\n"
         f"Anzahl analysierter Quellen in diesem Kurs: {len(packed_docs)}\n\n"
-        "Extrahiere alle Termine, Fristen, Prüfungen, Einheiten und Präsentationen aus diesen Quellen als JSON-Array:\n\n"
+        "Extrahiere alle Termine, Fristen, Prüfungen, Präsentationen UND informellen Arbeitsaufträge / Hausübungen "
+        "(auch aus Textboxen [Hinweis], Kacheln oder Dokumenten ohne konkretes Kalenderdatum!) als JSON-Array:\n\n"
         + json.dumps(packed_docs, ensure_ascii=False, indent=1)
     )
 
@@ -635,15 +766,28 @@ def _extract_events_with_gemini(
     raw_events = _parse_json_array(raw_response)
     normalized: list[dict[str, Any]] = []
     seen_sigs: set[str] = set()
-    valid_categories = {"Prüfung", "Abgabe", "Präsentation", "Anmeldung", "Hospitation", "Termin"}
+    valid_categories = {
+        "Prüfung",
+        "Abgabe",
+        "Arbeitsauftrag",
+        "Präsentation",
+        "Anmeldung",
+        "Hospitation",
+        "Termin",
+    }
 
     for ev in raw_events:
         title = _clean(str(ev.get("title") or ""))
-        date_label = _clean(str(ev.get("date_label") or ""))
-        if not title or not date_label:
-            continue
-
         raw_cat = str(ev.get("category") or "Termin").strip()
+        date_label = _clean(str(ev.get("date_label") or ""))
+        if not title:
+            continue
+        if not date_label:
+            if raw_cat.lower() in {"arbeitsauftrag", "abgabe"}:
+                date_label = "Ohne festes Datum / Laufend"
+            else:
+                continue
+
         if is_regular_lecture_event(title, raw_cat):
             continue
 

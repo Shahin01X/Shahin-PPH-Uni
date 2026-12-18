@@ -35,6 +35,10 @@ SUPPORTED_EXTENSIONS = {
 DATE_CONTEXT_RE = re.compile(
     r"(?:\b\d{1,2}\.\d{1,2}\.(?:\d{2,4})?\b|\b202[5-8]\b|\b\d{1,2}:\d{2}\b|"
     r"termin|prüfung|pruefung|klausur|test|quiz|abgabe|frist|deadline|"
+    r"arbeitsauftrag|auftrag|aufgabe|aufgabenstellung|workload|hausübung|hausuebung|"
+    r"übungs|uebungs|erfüll|erfuell|aussuchen|auswählen|auswaehlen|lerntagebuch|"
+    r"portfolio|studienauftrag|selbststudium|virtuell|erstellen|verfassen|bearbeiten|"
+    r"hochladen|upload|bis zur nächsten|bis zur naechsten|nächste einheit|"
     r"einheit|vorlesung|seminar|präsentation|praesentation|referat|"
     r"hospitation|reflexion|gespräch|gespraech|mitbringen|vorbereit|"
     r"unterlagen|benötigt|benoetigt|raum|hörsaal|hoersaal|zoom|online|"

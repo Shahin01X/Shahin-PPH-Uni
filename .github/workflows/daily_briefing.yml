@@ -46,9 +46,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: data
-          key: moodle-state-${{ github.run_id }}
+          key: moodle-state-v2-${{ github.run_id }}
           restore-keys: |
-            moodle-state-
+            moodle-state-v2-
 
       - name: Abhängigkeiten installieren
         run: |

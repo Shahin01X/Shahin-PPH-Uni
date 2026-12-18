@@ -992,6 +992,12 @@ a:hover {
   color: var(--warn);
 }
 
+.event-date-tile.cat-arbeitsauftrag {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.38);
+  color: #0284c7;
+}
+
 .event-date-tile.cat-praesentation {
   background: rgba(124, 58, 237, 0.12);
   border-color: rgba(124, 58, 237, 0.35);
@@ -1281,6 +1287,12 @@ a:hover {
   color: var(--warn);
 }
 
+.cal-pill.cat-arbeitsauftrag {
+  border-left-color: #0284c7;
+  background: rgba(2, 132, 199, 0.14);
+  color: #0284c7;
+}
+
 .cal-pill.cat-praesentation {
   border-left-color: #7c3aed;
   background: rgba(124, 58, 237, 0.14);
@@ -1310,6 +1322,7 @@ a:hover {
 
 .cal-dot.cat-pruefung { background: var(--danger); }
 .cal-dot.cat-abgabe { background: var(--warn); }
+.cal-dot.cat-arbeitsauftrag { background: #0284c7; }
 .cal-dot.cat-praesentation { background: #7c3aed; }
 .cal-dot.cat-hospitation { background: var(--accent); }
 
