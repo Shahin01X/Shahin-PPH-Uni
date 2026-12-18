@@ -165,6 +165,8 @@ def export_cloud_pwa(
             "course_filter": settings.moodle_course_filter,
             "gemini_model": settings.gemini_model,
             "email_to": settings.email_to,
+            "cloud_repo": os.getenv("GITHUB_REPOSITORY", "Shahin01X/Shahin-PPH-Uni"),
+            "cloud_workflow": "daily_briefing.yml",
         },
         "kpis": {
             "courses": len(data["courses"]),
@@ -204,6 +206,7 @@ def export_cloud_pwa(
     index_html = index_html.replace('href="/static/', 'href="./')
     index_html = index_html.replace('src="/static/', 'src="./')
     for script_tag in (
+        '<script src="./app.js?v=10"></script>',
         '<script src="./app.js?v=9"></script>',
         '<script src="./app.js?v=8"></script>',
         '<script src="./app.js?v=7"></script>',

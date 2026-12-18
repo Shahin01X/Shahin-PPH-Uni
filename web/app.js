@@ -2,10 +2,14 @@
 
 const IS_CLOUD_MODE = window.APP_MODE === "cloud";
 const CLOUD_PASSCODE_KEY = "shahin_pph_uni_passcode";
+const CLOUD_GH_TOKEN_KEY = "shahin_pph_gh_token";
 
 const state = {
   dashboard: null,
   encryptedBlob: null,
+  cloudPasscode: null,
+  cloudRefreshing: false,
+  cloudRefreshTimer: null,
   emailEnabled: true,
   activeTab: "briefing",
   taskStatusFilter: "open",
@@ -495,10 +499,11 @@ function renderJobBanner(job) {
   const msg = $("jobMessage");
   const actions = $("jobActions");
 
-  const running = job && job.status === "running";
+  const running = (job && job.status === "running") || state.cloudRefreshing;
   $("btnLogin").disabled = running;
   $("btnScan").disabled = running;
   $("btnScanEmail").disabled = running;
+  if ($("btnCloudRefresh")) $("btnCloudRefresh").disabled = running;
   if ($("btnScanEvents")) $("btnScanEvents").disabled = running;
   if ($("btnForceEvents")) $("btnForceEvents").disabled = running;
   if ($("btnPhOnlineLogin")) $("btnPhOnlineLogin").disabled = running;
@@ -533,8 +538,13 @@ function renderJobBanner(job) {
         ? "PH-Online Prüfungen werden geprüft…"
         : job.action === "scan_events"
         ? "Tiefenanalyse aller Kurse & Dateien läuft…"
+        : job.action === "cloud_refresh"
+        ? "Cloud-Scan läuft (Moodle, Termine & PH-Online)…"
         : "Moodle-Scan läuft…";
     msg.textContent = job.message || "Bitte warten…";
+    if (job.link_url) {
+      actions.innerHTML = `<a href="${escapeHtml(job.link_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-secondary">${escapeHtml(job.link_label || "Auf GitHub ansehen ↗")}</a>`;
+    }
   } else if (job.status === "done") {
     spinner.classList.add("hidden");
     icon.classList.remove("hidden");
@@ -554,7 +564,13 @@ function renderJobBanner(job) {
     icon.textContent = "❌";
     title.textContent = "Fehler";
     msg.textContent = job.message || "Unbekannter Fehler (siehe Protokoll).";
-    actions.innerHTML = `<button class="btn btn-sm btn-secondary" onclick="switchTab('logs')">Protokoll öffnen</button>`;
+    if (IS_CLOUD_MODE) {
+      actions.innerHTML = job.link_url
+        ? `<a href="${escapeHtml(job.link_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-secondary">${escapeHtml(job.link_label || "Auf GitHub prüfen ↗")}</a>`
+        : `<button class="btn btn-sm btn-secondary" onclick="openCloudRefreshModal()">⚙️ Optionen öffnen</button>`;
+    } else {
+      actions.innerHTML = `<button class="btn btn-sm btn-secondary" onclick="switchTab('logs')">Protokoll öffnen</button>`;
+    }
   }
 }
 
@@ -1117,9 +1133,309 @@ async function decryptCloudBlob(blob, passcode) {
   return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 
+function getCloudRepoInfo() {
+  const st = state.dashboard?.status || {};
+  return {
+    repo: st.cloud_repo || "Shahin01X/Shahin-PPH-Uni",
+    workflow: st.cloud_workflow || "daily_briefing.yml",
+  };
+}
+
+function getSavedGhToken() {
+  return (localStorage.getItem(CLOUD_GH_TOKEN_KEY) || "").trim();
+}
+
+function updateCloudRefreshButtons() {
+  if (!IS_CLOUD_MODE) return;
+  if ($("btnCloudRefresh")) $("btnCloudRefresh").classList.remove("hidden");
+  if ($("btnCloudRefreshOptions")) {
+    $("btnCloudRefreshOptions").classList.toggle("hidden", !getSavedGhToken());
+  }
+}
+
+function openCloudRefreshModal() {
+  const { repo, workflow } = getCloudRepoInfo();
+  const wfUrl = `https://github.com/${repo}/actions/workflows/${workflow}`;
+  if ($("linkGithubWorkflowSaved")) $("linkGithubWorkflowSaved").href = wfUrl;
+  if ($("linkGithubWorkflowSetup")) $("linkGithubWorkflowSetup").href = wfUrl;
+
+  const hasToken = Boolean(getSavedGhToken());
+  $("cloudTokenSavedView").classList.toggle("hidden", !hasToken);
+  $("cloudTokenSetupView").classList.toggle("hidden", hasToken);
+  if ($("cloudTokenError")) $("cloudTokenError").classList.add("hidden");
+  if ($("inputGhToken")) $("inputGhToken").value = "";
+  $("cloudRefreshModal").classList.remove("hidden");
+}
+
+function closeCloudRefreshModal() {
+  if ($("inputGhToken")) $("inputGhToken").value = "";
+  $("cloudRefreshModal").classList.add("hidden");
+}
+
+function handleCloudRefreshClick() {
+  if (state.cloudRefreshing) return;
+  if (getSavedGhToken()) {
+    triggerCloudWorkflow(false);
+  } else {
+    openCloudRefreshModal();
+  }
+}
+
+async function submitCloudToken(event) {
+  event.preventDefault();
+  const token = ($("inputGhToken").value || "").trim();
+  const errEl = $("cloudTokenError");
+  errEl.classList.add("hidden");
+  if (token.length < 20) {
+    errEl.textContent = "❌ Bitte einen vollständigen GitHub-Token einfügen.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  localStorage.setItem(CLOUD_GH_TOKEN_KEY, token);
+  updateCloudRefreshButtons();
+  closeCloudRefreshModal();
+  await triggerCloudWorkflow(false);
+}
+
+function clearCloudToken() {
+  localStorage.removeItem(CLOUD_GH_TOKEN_KEY);
+  updateCloudRefreshButtons();
+  openCloudRefreshModal();
+}
+
+function formatElapsed(ms) {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+async function reloadCloudDataNow(showBanner = true) {
+  const passcode = state.cloudPasscode || localStorage.getItem(CLOUD_PASSCODE_KEY);
+  if (!passcode) {
+    window.location.reload();
+    return false;
+  }
+  try {
+    const resp = await fetch(`./data.enc.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.json();
+    const data = await decryptCloudBlob(blob, passcode);
+    state.encryptedBlob = blob;
+    applyDashboardData(data);
+    if (showBanner) {
+      renderJobBanner({
+        status: "done",
+        message: `Aktuelle Daten geladen (Stand: ${formatDateTime(data.last_successful_run)}).`,
+      });
+    }
+    return data;
+  } catch (err) {
+    if (showBanner) {
+      renderJobBanner({
+        status: "error",
+        message: `Daten konnten nicht neu geladen werden: ${err.message}`,
+      });
+    }
+    return null;
+  }
+}
+
+async function waitForFreshCloudData(prevLastRun) {
+  for (let attempt = 1; attempt <= 12; attempt++) {
+    renderJobBanner({
+      status: "running",
+      action: "cloud_refresh",
+      message: `Cloud-Scan fertig – lade neue Daten auf dein Handy… (${attempt}/12)`,
+    });
+    const fresh = await reloadCloudDataNow(false);
+    if (fresh && fresh.last_successful_run && fresh.last_successful_run !== prevLastRun) {
+      state.cloudRefreshing = false;
+      renderJobBanner({
+        status: "done",
+        message: `Alles aktualisiert! Neuer Stand: ${formatDateTime(fresh.last_successful_run)}`,
+      });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  state.cloudRefreshing = false;
+  const finalData = await reloadCloudDataNow(false);
+  renderJobBanner({
+    status: "done",
+    message: finalData
+      ? `Cloud-Lauf abgeschlossen (Stand: ${formatDateTime(finalData.last_successful_run)}).`
+      : "Cloud-Lauf abgeschlossen – lade die Seite kurz neu, falls sich der Stand noch nicht geändert hat.",
+  });
+}
+
+async function triggerCloudWorkflow(forceEvents = false) {
+  if (state.cloudRefreshing) return;
+  const token = getSavedGhToken();
+  if (!token) {
+    openCloudRefreshModal();
+    return;
+  }
+  closeCloudRefreshModal();
+
+  const { repo, workflow } = getCloudRepoInfo();
+  const prevLastRun = state.dashboard?.last_successful_run || "";
+  const startedAtMs = Date.now();
+  const wfPageUrl = `https://github.com/${repo}/actions/workflows/${workflow}`;
+
+  state.cloudRefreshing = true;
+  renderJobBanner({
+    status: "running",
+    action: "cloud_refresh",
+    message: forceEvents
+      ? "Starte komplette Neuanalyse aller Kurse & Dateien in der GitHub-Cloud…"
+      : "Starte Cloud-Scan (Moodle, Termine & PH-Online)…",
+    link_url: wfPageUrl,
+    link_label: "GitHub Actions ↗",
+  });
+
+  try {
+    const resp = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({
+          ref: "main",
+          inputs: {
+            send_email: "false",
+            force_events: forceEvents ? "true" : "false",
+          },
+        }),
+      }
+    );
+
+    if (resp.status === 401 || resp.status === 403) {
+      state.cloudRefreshing = false;
+      renderJobBanner({
+        status: "error",
+        message:
+          "GitHub-Token ungültig oder fehlendes Recht „Actions: Read and write“. Tippe rechts auf Optionen, um den Token zu erneuern.",
+      });
+      return;
+    }
+    if (!resp.ok) {
+      const errJson = await resp.json().catch(() => ({}));
+      throw new Error(errJson.message || `GitHub API HTTP ${resp.status}`);
+    }
+  } catch (err) {
+    state.cloudRefreshing = false;
+    renderJobBanner({
+      status: "error",
+      message: `Cloud-Scan konnte nicht gestartet werden: ${err.message}`,
+    });
+    return;
+  }
+
+  // Poll GitHub Actions run status every 8 seconds until deployed
+  if (state.cloudRefreshTimer) clearInterval(state.cloudRefreshTimer);
+  let activeRunId = null;
+  let activeRunUrl = wfPageUrl;
+
+  const checkRun = async () => {
+    const elapsed = formatElapsed(Date.now() - startedAtMs);
+    if (Date.now() - startedAtMs > 14 * 60 * 1000) {
+      clearInterval(state.cloudRefreshTimer);
+      state.cloudRefreshTimer = null;
+      state.cloudRefreshing = false;
+      renderJobBanner({
+        status: "error",
+        message: "Zeitüberschreitung beim Warten auf den Cloud-Lauf.",
+        link_url: activeRunUrl,
+        link_label: "Auf GitHub prüfen ↗",
+      });
+      return;
+    }
+
+    try {
+      const url = activeRunId
+        ? `https://api.github.com/repos/${repo}/actions/runs/${activeRunId}`
+        : `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=5`;
+      const r = await fetch(url, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        cache: "no-store",
+      });
+      if (!r.ok) return;
+      const body = await r.json();
+
+      let run = null;
+      if (activeRunId) {
+        run = body;
+      } else {
+        const runs = body.workflow_runs || [];
+        run = runs.find((item) => new Date(item.created_at).getTime() >= startedAtMs - 20_000) || null;
+        if (run) {
+          activeRunId = run.id;
+          activeRunUrl = run.html_url || wfPageUrl;
+        }
+      }
+
+      if (!run) {
+        renderJobBanner({
+          status: "running",
+          action: "cloud_refresh",
+          message: `⏱️ ${elapsed} · Auftrag an GitHub übergeben, warte auf freien Cloud-Server…`,
+          link_url: wfPageUrl,
+          link_label: "GitHub Actions ↗",
+        });
+        return;
+      }
+
+      if (run.status === "completed") {
+        clearInterval(state.cloudRefreshTimer);
+        state.cloudRefreshTimer = null;
+        if (run.conclusion === "success") {
+          await waitForFreshCloudData(prevLastRun);
+        } else {
+          state.cloudRefreshing = false;
+          renderJobBanner({
+            status: "error",
+            message: `Cloud-Scan wurde mit Status „${run.conclusion || "Fehler"}“ beendet.`,
+            link_url: activeRunUrl,
+            link_label: "Log auf GitHub ansehen ↗",
+          });
+        }
+        return;
+      }
+
+      const phase =
+        run.status === "queued"
+          ? "In Warteschlange auf GitHub…"
+          : "GitHub Cloud scannt Moodle, Termine & PH-Online (dauert ca. 2–4 Min.)…";
+      renderJobBanner({
+        status: "running",
+        action: "cloud_refresh",
+        message: `⏱️ ${elapsed} · ${phase}`,
+        link_url: activeRunUrl,
+        link_label: "Live auf GitHub ↗",
+      });
+    } catch (_) {
+      // Keep polling gently on transient mobile network hiccups
+    }
+  };
+
+  setTimeout(checkRun, 3500);
+  state.cloudRefreshTimer = setInterval(checkRun, 8000);
+}
+
 async function loadCloudDashboard() {
   document.body.classList.add("cloud-mode");
   $("btnCloudLock").classList.remove("hidden");
+  updateCloudRefreshButtons();
   try {
     const resp = await fetch(`./data.enc.json?t=${Date.now()}`, { cache: "no-store" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -1136,8 +1452,10 @@ async function loadCloudDashboard() {
   if (savedCode) {
     try {
       const data = await decryptCloudBlob(state.encryptedBlob, savedCode);
+      state.cloudPasscode = savedCode;
       $("cloudLockOverlay").classList.add("hidden");
       applyDashboardData(data);
+      updateCloudRefreshButtons();
       return;
     } catch (_) {
       localStorage.removeItem(CLOUD_PASSCODE_KEY);
@@ -1156,6 +1474,7 @@ async function handleCloudUnlock(event) {
 
   try {
     const data = await decryptCloudBlob(state.encryptedBlob, passcode);
+    state.cloudPasscode = passcode;
     if (remember) {
       localStorage.setItem(CLOUD_PASSCODE_KEY, passcode);
     } else {
@@ -1164,6 +1483,7 @@ async function handleCloudUnlock(event) {
     $("inputCloudPasscode").value = "";
     $("cloudLockOverlay").classList.add("hidden");
     applyDashboardData(data);
+    updateCloudRefreshButtons();
   } catch (_) {
     errEl.textContent = "❌ Falsches App-Passwort. Bitte erneut versuchen.";
     errEl.classList.remove("hidden");
@@ -1172,6 +1492,7 @@ async function handleCloudUnlock(event) {
 
 function lockCloudApp() {
   localStorage.removeItem(CLOUD_PASSCODE_KEY);
+  state.cloudPasscode = null;
   state.dashboard = null;
   $("cloudLockOverlay").classList.remove("hidden");
   $("inputCloudPasscode").value = "";
@@ -1409,6 +1730,30 @@ function bindEvents() {
 
   $("cloudUnlockForm").addEventListener("submit", handleCloudUnlock);
   $("btnCloudLock").addEventListener("click", lockCloudApp);
+  if ($("btnCloudRefresh")) $("btnCloudRefresh").addEventListener("click", handleCloudRefreshClick);
+  if ($("btnCloudRefreshOptions")) $("btnCloudRefreshOptions").addEventListener("click", openCloudRefreshModal);
+  if ($("btnCloseCloudRefreshModal")) $("btnCloseCloudRefreshModal").addEventListener("click", closeCloudRefreshModal);
+  if ($("cloudRefreshModal")) {
+    $("cloudRefreshModal").addEventListener("click", (e) => {
+      if (e.target === $("cloudRefreshModal")) closeCloudRefreshModal();
+    });
+  }
+  if ($("cloudTokenForm")) $("cloudTokenForm").addEventListener("submit", submitCloudToken);
+  if ($("btnCloudTriggerFast")) $("btnCloudTriggerFast").addEventListener("click", () => triggerCloudWorkflow(false));
+  if ($("btnCloudTriggerForce")) $("btnCloudTriggerForce").addEventListener("click", () => triggerCloudWorkflow(true));
+  if ($("btnCloudClearToken")) $("btnCloudClearToken").addEventListener("click", clearCloudToken);
+  if ($("btnCloudReloadSaved")) {
+    $("btnCloudReloadSaved").addEventListener("click", () => {
+      closeCloudRefreshModal();
+      reloadCloudDataNow(true);
+    });
+  }
+  if ($("btnCloudReloadSetup")) {
+    $("btnCloudReloadSetup").addEventListener("click", () => {
+      closeCloudRefreshModal();
+      reloadCloudDataNow(true);
+    });
+  }
 
   $("btnLogin").addEventListener("click", openLoginModal);
   $("btnSetupLogin").addEventListener("click", openLoginModal);
@@ -1487,6 +1832,7 @@ window.shiftCalendarMonth = shiftCalendarMonth;
 window.jumpCalendarMonth = jumpCalendarMonth;
 window.jumpCalendarToday = jumpCalendarToday;
 window.selectCalendarDate = selectCalendarDate;
+window.openCloudRefreshModal = openCloudRefreshModal;
 
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();

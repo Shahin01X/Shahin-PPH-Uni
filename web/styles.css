@@ -1560,6 +1560,41 @@ th {
   line-height: 1.45;
 }
 
+.cloud-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cloud-modal-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.cloud-guide-list {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.cloud-guide-list li {
+  margin-bottom: 4px;
+}
+
+.cloud-guide-list code {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
 /* Cloud-only / Local-only visibility helpers */
 body.cloud-mode .local-only {
   display: none !important;

@@ -15,6 +15,14 @@ on:
         options:
           - "false"
           - "true"
+      force_events:
+        description: "Alle Kursdateien & Termine komplett neu analysieren (Cache ignorieren)?"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
 
 permissions:
   contents: read
@@ -76,11 +84,14 @@ jobs:
           GEMINI_MODEL: "gemini-3.5-flash-lite"
           TIMEZONE: "Europe/Vienna"
         run: |
+          EXTRA_ARGS=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.send_email }}" = "false" ]; then
-            python main.py --cloud-run --no-email
-          else
-            python main.py --cloud-run
+            EXTRA_ARGS="$EXTRA_ARGS --no-email"
           fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force_events }}" = "true" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --force-events"
+          fi
+          python main.py --cloud-run $EXTRA_ARGS
 
       - name: GitHub Pages vorbereiten
         uses: actions/configure-pages@v5

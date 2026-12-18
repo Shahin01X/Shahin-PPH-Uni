@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon.svg" />
   <title>Shahin PPH Uni · Moodle Daily Briefing</title>
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <div class="app-shell">
@@ -35,6 +35,12 @@
         </button>
         <button id="btnScanEmail" class="btn btn-accent local-only" title="Scannt Moodle, aktualisiert das Dashboard und sendet die E-Mail">
           ✉️ Scan &amp; E-Mail
+        </button>
+        <button id="btnCloudRefresh" class="btn btn-primary cloud-only hidden" title="Startet einen neuen Cloud-Scan (Moodle, Termine & PH-Online)">
+          🔄 Aktualisieren
+        </button>
+        <button id="btnCloudRefreshOptions" class="btn btn-icon cloud-only hidden" title="Optionen für Handy-Aktualisierung (Komplett neu, Token)" aria-label="Aktualisieren-Optionen">
+          ⚙️
         </button>
         <button id="btnCloudLock" class="btn btn-secondary cloud-only hidden" title="App auf diesem Handy wieder sperren">
           🔒 Sperren
@@ -440,6 +446,81 @@
     </div>
   </div>
 
+  <!-- Cloud Refresh Modal (Handy-Aktualisierung via GitHub Actions) -->
+  <div id="cloudRefreshModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cloudRefreshTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="cloudRefreshTitle">🔄 Handy-App aktualisieren</h2>
+        <button type="button" id="btnCloseCloudRefreshModal" class="btn btn-icon" aria-label="Schließen">✕</button>
+      </div>
+
+      <!-- Ansicht wenn 1-Klick-Token bereits auf diesem Handy gespeichert ist -->
+      <div id="cloudTokenSavedView" class="hidden">
+        <p class="modal-desc">
+          ✅ <strong>1-Klick-Update ist auf diesem Handy aktiv.</strong> Ein Cloud-Lauf aktualisiert Moodle-Aufgaben, Tages-Briefing, neue Dateien/Arbeitsaufträge und deine PH-Online-Prüfungen (~2–3 Min.).
+        </p>
+        <div class="cloud-modal-stack">
+          <button type="button" id="btnCloudTriggerFast" class="btn btn-primary full-width">
+            🔄 Jetzt aktualisieren (Standard)
+          </button>
+          <button type="button" id="btnCloudTriggerForce" class="btn btn-secondary full-width">
+            ↻ Komplett neu (alle Dateien &amp; Termine neu prüfen)
+          </button>
+          <button type="button" id="btnCloudReloadSaved" class="btn btn-secondary full-width">
+            📥 Nur gespeicherte Cloud-Daten neu laden
+          </button>
+        </div>
+        <div class="modal-divider"><span>Einstellungen auf diesem Gerät</span></div>
+        <div class="cloud-modal-row">
+          <a id="linkGithubWorkflowSaved" href="https://github.com/Shahin01X/Shahin-PPH-Uni/actions/workflows/daily_briefing.yml" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-secondary">
+            🌐 GitHub Actions ↗
+          </a>
+          <button type="button" id="btnCloudClearToken" class="btn btn-sm btn-secondary">
+            🗑️ Token entfernen
+          </button>
+        </div>
+      </div>
+
+      <!-- Ansicht wenn noch kein Token auf diesem Handy gespeichert ist -->
+      <div id="cloudTokenSetupView">
+        <p class="modal-desc">
+          Aktualisiere Moodle, Termine &amp; PH-Online direkt vom Handy – auch wenn dein PC aus ist:
+        </p>
+
+        <div class="cloud-modal-stack">
+          <a id="linkGithubWorkflowSetup" href="https://github.com/Shahin01X/Shahin-PPH-Uni/actions/workflows/daily_briefing.yml" target="_blank" rel="noopener noreferrer" class="btn btn-secondary full-width">
+            🌐 Sofort über GitHub starten ↗
+          </a>
+          <small class="modal-footnote" style="margin-top:0;">
+            Ohne Einrichtung: Dort einfach auf <strong>„Run workflow“</strong> tippen und nach ~2–3 Min. unten auf „Daten neu laden“ klicken.
+          </small>
+          <button type="button" id="btnCloudReloadSetup" class="btn btn-sm btn-secondary full-width">
+            📥 Aktuelle Cloud-Daten jetzt neu laden
+          </button>
+        </div>
+
+        <div class="modal-divider"><span>oder 1-Klick direkt in der App (einmalig)</span></div>
+
+        <ol class="cloud-guide-list">
+          <li>Öffne <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer"><strong>GitHub Token erstellen ↗</strong></a></li>
+          <li>Bei <em>Repository access</em>: <strong>Only select repositories</strong> → <code>Shahin-PPH-Uni</code></li>
+          <li>Bei <em>Repository permissions</em>: <strong>Actions → Read and write</strong> → ganz unten <strong>Generate token</strong></li>
+        </ol>
+
+        <form id="cloudTokenForm">
+          <div class="form-field">
+            <label for="inputGhToken">GitHub-Token (bleibt sicher nur auf diesem Handy)</label>
+            <input id="inputGhToken" type="password" class="text-input full" placeholder="github_pat_…" required autocomplete="off" />
+          </div>
+          <div class="modal-actions">
+            <button type="submit" class="btn btn-primary full-width">💾 Speichern &amp; sofort aktualisieren</button>
+          </div>
+          <div id="cloudTokenError" class="feedback-msg err hidden"></div>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- Mobile Bottom Navigation Bar -->
   <nav class="mobile-bottom-nav" aria-label="Mobile Navigation">
     <button class="mobile-nav-btn active" data-tab="briefing">
@@ -464,6 +545,6 @@
     </button>
   </nav>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
